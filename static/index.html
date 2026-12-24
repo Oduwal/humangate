@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaultDesk — Private Local Document Vault</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Optional PIN Lock Overlay -->
+  <div id="pin-overlay" class="pin-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+    <div class="pin-card">
+      <img src="/static/logo.svg" alt="VaultDesk" width="44" height="44" />
+      <h2 id="pin-title">VaultDesk Locked</h2>
+      <p class="muted">Enter your local access PIN to decrypt your session.</p>
+      <form id="pin-form">
+        <input id="pin-input" type="password" autocomplete="current-password" placeholder="Enter PIN" required />
+        <button type="submit" class="btn btn-primary btn-full">Unlock Local Vault</button>
+      </form>
+      <p id="pin-error" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <div class="shell">
+    <!-- Sidebar (Desktop) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/static/logo.svg" alt="VaultDesk logo" width="32" height="32" />
+        <div>
+          <div id="vault-title" class="brand-name">VaultDesk</div>
+          <div id="host-sub" class="brand-sub">Pi Desktop · SoloHost</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Primary">
+        <button class="nav-item active" data-view="ask">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Ask &amp; Insights</span>
+        </button>
+        <button class="nav-item" data-view="vault">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Z"/></svg>
+          <span>Documents</span>
+          <span id="nav-doc-count" class="pill-count">0</span>
+        </button>
+        <button class="nav-item" data-view="guardrails">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V5l-8-3Z"/></svg>
+          <span>MCP &amp; Audit</span>
+        </button>
+      </nav>
+
+      <div class="sovereignty-card">
+        <div class="sov-head">
+          <span class="pulse-dot"></span>
+          <strong>Local Sovereignty</strong>
+        </div>
+        <div class="sov-metric"><span id="sov-bytes">0 B</span> outbound</div>
+        <div class="sov-sub">100% inside your SoloHost container · <span id="sov-db">0 KB</span> SQLite</div>
+      </div>
+
+      <footer class="sidebar-footer">
+        <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button">Dark mode</button>
+        <a href="/privacy" class="footer-link">Privacy</a>
+        <button id="lock-btn" class="btn btn-ghost btn-sm hidden" type="button">Lock</button>
+      </footer>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="sovereignty-pill" title="Verified zero bytes transmitted outside your container">
+            <span class="dot-green"></span>
+            <span id="top-sov-text">0 B Outbound · Local Only</span>
+          </span>
+          <span id="mcp-pill" class="mcp-pill">MCP: Guarded Summaries</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="sample-pack-btn" class="btn btn-secondary btn-sm" type="button">Load Sample Pack</button>
+          <button id="open-upload-btn" class="btn btn-primary btn-sm" type="button">+ Add Document</button>
+        </div>
+      </header>
+
+      <!-- View 1: Ask & Insights -->
+      <section id="view-ask" class="view active">
+        <div class="metrics-grid">
+          <article class="metric-card">
+            <span class="metric-label">Documents Indexed</span>
+            <strong id="m-docs" class="metric-value">0</strong>
+            <span class="metric-hint">Stored in local SQLite FTS5</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Tracked Expenses</span>
+            <strong id="m-spend" class="metric-value">$0.00</strong>
+            <span id="m-spend-hint" class="metric-hint">Auto-extracted from receipts</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Upcoming Deadlines</span>
+            <strong id="m-deadlines" class="metric-value">0</strong>
+            <span id="m-deadline-hint" class="metric-hint">Renewals, due dates &amp; warranties</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">Blocked Agent Exports</span>
+            <strong id="m-blocked" class="metric-value">0</strong>
+            <span class="metric-hint">Enforced by MCP guardrails</span>
+          </article>
+        </div>
+
+        <!-- Ask Box -->
+        <section class="panel ask-panel">
+          <div class="panel-head">
+            <div>
+              <h1>Ask your local vault</h1>
+              <p class="muted">Plain-English answers with clickable page &amp; line citations — zero cloud API calls.</p>
+            </div>
+          </div>
+          <form id="ask-form" class="ask-form">
+            <input
+              id="ask-input"
+              type="text"
+              placeholder="e.g. When does my apartment lease auto-renew, and how much did I spend on software?"
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-primary">Ask</button>
+          </form>
+          <div class="prompt-chips">
+            <button type="button" class="chip" data-q="When does my apartment lease auto-renew, and how much did I spend on software?">Lease renewal + software spend</button>
+            <button type="button" class="chip" data-q="When does my ThinkPad warranty expire?">ThinkPad warranty expiry</button>
+            <button type="button" class="chip" data-q="What is due on Client Invoice 104?">Client Invoice #104</button>
+          </div>
+
+          <div id="answer-box" class="answer-box hidden">
+            <div class="answer-meta">
+              <span class="badge badge-green">0 B outbound</span>
+              <span id="answer-engine" class="muted">local-fts5-deterministic</span>
+            </div>
+            <div id="answer-text" class="answer-text"></div>
+            <div id="citation-list" class="citation-list"></div>
+          </div>
+        </section>
+
+        <!-- Two-Column Insights: Deadlines + Spend Breakdown -->
+        <div class="split-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Deadlines &amp; Renewals</h2>
+              <span class="muted">Auto-detected dates</span>
+            </div>
+            <div id="deadlines-list" class="stack-list"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Spend by Category</h2>
+              <span class="muted">Excludes client income</span>
+            </div>
+            <div id="spend-bars" class="spend-bars"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- View 2: Documents -->
+      <section id="view-vault" class="view">
+        <section class="panel">
+          <div class="panel-head wrap">
+            <div>
+              <h1>Local Document Vault</h1>
+              <p class="muted">Click any document to inspect extracted fields and full source text.</p>
+            </div>
+            <div class="filter-row">
+              <input id="doc-search" type="search" placeholder="Filter documents..." />
+              <select id="doc-category">
+                <option value="all">All categories</option>
+                <option value="Housing & Lease">Housing &amp; Lease</option>
+                <option value="Software & SaaS">Software &amp; SaaS</option>
+                <option value="Income">Income</option>
+                <option value="Hardware & Warranty">Hardware &amp; Warranty</option>
+                <option value="Utilities & Bills">Utilities &amp; Bills</option>
+                <option value="Receipts & Retail">Receipts &amp; Retail</option>
+                <option value="General">General</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Inline Dropzone -->
+          <div id="dropzone" class="dropzone">
+            <input id="file-input" type="file" accept=".pdf,.txt,.md,.csv,.json" hidden />
+            <div class="dropzone-copy">
+              <strong>Drop a PDF, receipt, Markdown, or CSV here</strong>
+              <span class="muted">Parsed &amp; indexed 100% locally — nothing leaves your SoloHost container.</span>
+            </div>
+            <div class="dropzone-actions">
+              <button id="browse-btn" class="btn btn-primary btn-sm" type="button">Choose File</button>
+              <button id="quick-note-btn" class="btn btn-secondary btn-sm" type="button">Paste Text / Receipt</button>
+            </div>
+          </div>
+
+          <div id="documents-list" class="doc-grid"></div>
+        </section>
+      </section>
+
+      <!-- View 3: Guarded MCP & Audit Log -->
+      <section id="view-guardrails" class="view">
+        <div class="split-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h1>Guarded Local MCP Server</h1>
+                <p class="muted">Let SoloHost agents (<strong>OpenClaw</strong>, <strong>Hermes</strong>) check deadlines &amp; spend without ever exposing raw files.</p>
+              </div>
+            </div>
+            <div class="endpoint-box">
+              <span class="muted">Local JSON-RPC Endpoint</span>
+              <code>POST /mcp</code>
+            </div>
+
+            <div class="mode-group" role="radiogroup" aria-label="MCP policy mode">
+              <label class="mode-option">
+                <input type="radio" name="mcp_mode" value="off" />
+                <div>
+                  <strong>Off</strong>
+                  <p class="muted">Block all external agent queries.</p>
+                </div>
+              </label>
+              <label class="mode-option">
+                <input type="radio" name="mcp_mode" value="summaries_only" />
+                <div>
+                  <strong>Guarded Summaries (Recommended)</strong>
+                  <p class="muted">Allow <code>vault_list_deadlines</code> &amp; <code>vault_spend_summary</code>. Block snippets &amp; raw files.</p>
+                </div>
+              </label>
+              <label class="mode-option">
+                <input type="radio" name="mcp_mode" value="read_only_citations" />
+                <div>
+                  <strong>Read-Only Citations</strong>
+                  <p class="muted">Also allow short cited snippets via <code>vault_search_citations</code>. Raw file export stays permanently blocked.</p>
+                </div>
+              </label>
+            </div>
+
+            <div class="sim-section">
+              <h3>Test Agent Guardrails Live</h3>
+              <p class="muted">Simulate an OpenClaw or Hermes tool call hitting <code>/mcp</code> right now:</p>
+              <div class="sim-buttons">
+                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_list_deadlines">OpenClaw: Check Deadlines</button>
+                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_spend_summary">Hermes: Spend Summary</button>
+                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_search_citations">OpenClaw: Search Snippets</button>
+                <button class="btn btn-danger btn-sm sim-btn" data-tool="vault_export_raw_document">Hermes: Export Raw File (Blocked)</button>
+              </div>
+              <pre id="sim-output" class="code-box hidden"></pre>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Live Local Audit Log</h2>
+                <p class="muted">Every document ingestion, query, and agent decision recorded on disk.</p>
+              </div>
+              <button id="refresh-audit-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="audit-list" class="audit-list"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation (Pi Browser via SoloHost Remote) -->
+  <nav class="mobile-nav" aria-label="Mobile navigation">
+    <button class="mobile-nav-item active" data-view="ask">Ask</button>
+    <button class="mobile-nav-item" data-view="vault">Docs</button>
+    <button class="mobile-nav-item" data-view="guardrails">MCP &amp; Audit</button>
+  </nav>
+
+  <!-- Source Citation / Document Drawer -->
+  <div id="drawer" class="drawer hidden" role="dialog" aria-modal="true">
+    <div class="drawer-backdrop" id="drawer-close-bg"></div>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <div>
+          <span id="drawer-cat" class="badge"></span>
+          <h2 id="drawer-title">Document</h2>
+        </div>
+        <div class="drawer-actions">
+          <button id="drawer-delete-btn" class="btn btn-danger btn-sm" type="button">Delete</button>
+          <button id="drawer-close-btn" class="btn btn-ghost btn-sm" type="button">Close</button>
+        </div>
+      </div>
+      <div id="drawer-meta" class="drawer-meta"></div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- Quick Note / Upload Modal -->
+  <div id="note-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="note-modal-bg"></div>
+    <div class="modal-card">
+      <div class="panel-head">
+        <h2>Add Receipt or Text Note</h2>
+        <button id="note-modal-close" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </div>
+      <form id="note-form" class="modal-form">
+        <label>
+          <span>Title</span>
+          <input id="note-title" type="text" placeholder="e.g. Electric Bill Dec 2026" required />
+        </label>
+        <label>
+          <span>Receipt / Contract / Note Text</span>
+          <textarea id="note-content" rows="7" placeholder="Paste receipt text, invoice details, or contract clause..." required></textarea>
+        </label>
+        <div class="modal-foot">
+          <button type="button" id="note-upload-switch" class="btn btn-secondary btn-sm">Upload PDF / File Instead</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save to Local Vault</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

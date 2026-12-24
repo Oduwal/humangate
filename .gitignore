@@ -1,0 +1,51 @@
+# Secrets & environment variables
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*secret*
+
+# Private notes & scratch
+_private/
+*.local.md
+*.local.txt
+notes/private/
+scratch/
+tmp/
+
+# Local runtime data & test caches
+data/
+.pytest_cache/
+
+# Dependencies
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+
+# Build outputs & caches
+dist/
+build/
+.next/
+out/
+coverage/
+.turbo/
+.cache/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
