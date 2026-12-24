@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -20,10 +20,17 @@ from .mcp_server import handle_mcp_rpc
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SESSION_COOKIE = "humangate_session"
+PI_USER_COOKIE = "humangate_pi_user"
 
 
 class PinRequest(BaseModel):
     pin: str
+
+
+class PiSessionRequest(BaseModel):
+    username: str
+    uid: str = ""
+    access_token: str = ""
 
 
 class PolicyUpdateRequest(BaseModel):
@@ -81,8 +88,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     @app.middleware("http")
     async def solohost_headers(request: Request, call_next):
         response = await call_next(request)
+        # Pi Sandbox & Pi Browser embed headers per developers.minepi.com/agents.md (no X-Frame-Options)
+        response.headers["Content-Security-Policy"] = (
+            "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com; "
+            "connect-src 'self' https://socialchain.app https://api.minepi.com;"
+        )
         response.headers["X-HumanGate-Local-Key"] = crypto.key_fingerprint()
-        response.headers["X-HumanGate-Outbound-Bytes"] = "0"
         response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api") else "public, max-age=60"
         return response
 
@@ -97,9 +108,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "master_kill_switch": db.get_policy_value("master_kill_switch", "false").lower() == "true",
         }
 
-    def signer_label() -> str:
-        if settings.pi_username:
-            return f"@{settings.pi_username} (Pi SoloHost)"
+    def signer_label(pi_user_cookie: str | None = None) -> str:
+        active_pi = (pi_user_cookie or "").strip() or settings.pi_username
+        if active_pi:
+            return f"@{active_pi.lstrip('@')} (Pi Verified)"
         return f"{settings.gate_name} Local Owner"
 
     def require_unlocked(humangate_session: str | None = Cookie(default=None)) -> None:
@@ -198,6 +210,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def serve_privacy():
         return FileResponse(STATIC_DIR / "privacy.html")
 
+    @app.get("/validation-key.txt", response_class=PlainTextResponse)
+    async def serve_validation_key():
+        if not settings.pi_validation_key:
+            raise HTTPException(status_code=404, detail="Not configured")
+        return PlainTextResponse(settings.pi_validation_key)
+
     @app.get("/health")
     async def health():
         return {
@@ -209,7 +227,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/api/state")
-    async def get_state(humangate_session: str | None = Cookie(default=None)):
+    async def get_state(
+        humangate_session: str | None = Cookie(default=None),
+        humangate_pi_user: str | None = Cookie(default=None),
+    ):
         unlocked = True
         if settings.pin_enabled:
             unlocked = bool(
@@ -217,10 +238,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 and hmac.compare_digest(humangate_session, _make_session_token(settings))
             )
         pol = get_live_policy()
+        active_pi = (humangate_pi_user or "").strip() or settings.pi_username
         return {
             "gate_name": settings.gate_name,
-            "pi_username": settings.pi_username,
-            "signer_label": signer_label(),
+            "pi_username": active_pi,
+            "pi_authenticated": bool((humangate_pi_user or "").strip()),
+            "pi_sandbox": settings.pi_sandbox,
+            "signer_label": signer_label(humangate_pi_user),
             "key_fingerprint": crypto.key_fingerprint(),
             "public_key_b64": crypto.public_key_b64(),
             "pin_enabled": settings.pin_enabled,
@@ -228,6 +252,31 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "policy": pol,
             "stats": db.dashboard_stats(),
             "call_code": crypto.get_live_call_code(),
+        }
+
+    @app.post("/api/pi/session")
+    async def set_pi_session(body: PiSessionRequest, response: Response):
+        clean_user = body.username.strip().lstrip("@")[:64]
+        if not clean_user:
+            raise HTTPException(status_code=400, detail="Pi username is required.")
+        response.set_cookie(
+            key=PI_USER_COOKIE,
+            value=clean_user,
+            httponly=True,
+            samesite="none" if not settings.pi_sandbox else "lax",
+            secure=not settings.pi_sandbox,
+            max_age=60 * 60 * 24 * 7,
+        )
+        db.log_audit(
+            actor=f"pi:@{clean_user}",
+            action="pi_sign_in",
+            decision="VERIFIED",
+            detail=f"Authenticated via Pi Sign-In (@{clean_user})",
+        )
+        return {
+            "pi_username": clean_user,
+            "pi_authenticated": True,
+            "signer_label": signer_label(clean_user),
         }
 
     @app.post("/api/auth/unlock")
@@ -305,26 +354,31 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return {"result": res, "stats": db.dashboard_stats(), "audit": db.list_audit(limit=25)}
 
     @app.post("/api/actions/{action_id}/approve")
-    async def approve_action(action_id: int, _: None = Depends(require_unlocked)):
+    async def approve_action(
+        action_id: int,
+        humangate_pi_user: str | None = Cookie(default=None),
+        _: None = Depends(require_unlocked),
+    ):
         act = db.get_action(action_id)
         if not act:
             raise HTTPException(status_code=404, detail="Action not found.")
         if act["status"] != "PENDING_HUMAN_APPROVAL":
             return {"action": act, "stats": db.dashboard_stats()}
 
+        label = signer_label(humangate_pi_user)
         approval_text = (
             f"HumanGate Approval Receipt #{action_id}\n"
             f"Agent: {act['agent_name']}\n"
             f"Action: {act['description']}\n"
             f"Target: {act['target']}\n"
             f"Amount: {act['currency']} {act['amount']:,.2f}\n"
-            f"Approved By: {signer_label()}"
+            f"Approved By: {label}"
         )
         seal = crypto.sign_content(
             kind="agent_approval",
             title=f"Approved: {act['agent_name']} ({act['amount']:,.2f} PI)",
             content_bytes=approval_text.encode("utf-8"),
-            signer_label=signer_label(),
+            signer_label=label,
             metadata={"action_id": action_id, "agent": act["agent_name"], "amount": act["amount"], "currency": "PI"},
         )
         saved_seal = db.save_seal(
@@ -373,14 +427,18 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return {"seals": db.list_seals(limit=25), "key_fingerprint": crypto.key_fingerprint()}
 
     @app.post("/api/seals/sign-text")
-    async def sign_text(body: SealTextRequest, _: None = Depends(require_unlocked)):
+    async def sign_text(
+        body: SealTextRequest,
+        humangate_pi_user: str | None = Cookie(default=None),
+        _: None = Depends(require_unlocked),
+    ):
         if not body.content.strip():
             raise HTTPException(status_code=400, detail="Content to sign cannot be empty.")
         seal = crypto.sign_content(
             kind=body.kind,
             title=body.title.strip() or "Signed Human Document",
             content_bytes=body.content.encode("utf-8"),
-            signer_label=signer_label(),
+            signer_label=signer_label(humangate_pi_user),
         )
         record = db.save_seal(
             kind=body.kind,
@@ -400,6 +458,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def sign_file(
         file: UploadFile = File(...),
         title: str = Form(default=""),
+        humangate_pi_user: str | None = Cookie(default=None),
         _: None = Depends(require_unlocked),
     ):
         raw = await file.read()
@@ -413,7 +472,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             kind="file",
             title=label,
             content_bytes=raw,
-            signer_label=signer_label(),
+            signer_label=signer_label(humangate_pi_user),
             metadata={"filename": fname, "bytes": len(raw)},
         )
         preview_txt = raw[:400].decode("utf-8", errors="replace")

@@ -6,6 +6,7 @@
   <title>HumanGate — AI Agent Firewall &amp; Proof-of-Human Signer</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://sdk.minepi.com/pi-sdk.js"></script>
 </head>
 <body>
   <!-- Optional PIN Lock Overlay -->
@@ -80,6 +81,9 @@
           <span class="cap-pill" id="cap-pill">Spend Today: 0.00 π / 25.00 π</span>
         </div>
         <div class="topbar-actions">
+          <button id="pi-signin-btn" class="btn btn-secondary btn-sm" type="button">
+            Sign in with Pi
+          </button>
           <button id="kill-switch-btn" class="btn btn-danger btn-sm" type="button">
             Master Kill Switch: OFF
           </button>

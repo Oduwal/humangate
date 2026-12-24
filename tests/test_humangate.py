@@ -17,6 +17,8 @@ def _make_client(tmp_path: Path, pin: str = "", cap: float = 25.0, threshold: fl
         approval_threshold=threshold,
         auto_scrub_secrets=True,
         pi_username="amara_pioneer",
+        pi_sandbox=True,
+        pi_validation_key="test-validation-key",
         data_dir=tmp_path,
         session_secret="test-secret",
     )
@@ -29,6 +31,18 @@ def test_health_privacy_and_zero_cdn(tmp_path: Path):
     assert h.status_code == 200
     assert h.json()["outbound_bytes"] == 0
     assert h.json()["key_fingerprint"].startswith("HG-")
+    assert "x-frame-options" not in {k.lower() for k in h.headers.keys()}
+    csp = h.headers.get("content-security-policy", "")
+    assert "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com" in csp
+    assert "https://socialchain.app" in csp
+
+    vk = client.get("/validation-key.txt")
+    assert vk.status_code == 200
+    assert vk.text == "test-validation-key"
+
+    pi_s = client.post("/api/pi/session", json={"username": "real_pioneer"})
+    assert pi_s.status_code == 200
+    assert pi_s.json()["pi_username"] == "real_pioneer"
 
     p = client.get("/privacy")
     assert p.status_code == 200
@@ -36,6 +50,7 @@ def test_health_privacy_and_zero_cdn(tmp_path: Path):
 
     idx = client.get("/")
     assert idx.status_code == 200
+    assert "sdk.minepi.com/pi-sdk.js" in idx.text
     assert "googleapis.com" not in idx.text
 
 

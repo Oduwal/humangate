@@ -4,6 +4,8 @@ const state = {
   stats: null,
   callCode: null,
   seals: [],
+  piSandbox: true,
+  piUsername: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -464,12 +466,51 @@ async function init() {
     $("pin-overlay").classList.remove("hidden");
   });
 
+  // Pi Sign-In (Pi Browser / Pi Sandbox via official Pi SDK)
+  $("pi-signin-btn").addEventListener("click", async () => {
+    if (typeof window.Pi === "undefined") {
+      showToast("Open HumanGate inside Pi Sandbox or Pi Browser to sign in with Pi.");
+      return;
+    }
+    try {
+      window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
+      const auth = await window.Pi.authenticate(["username", "payments"], (payment) => {
+        console.info("Incomplete Pi payment found:", payment);
+      });
+      const username = auth?.user?.username || "";
+      if (!username) throw new Error("Pi Sign-In did not return a username.");
+      const saved = await api("/api/pi/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
+          uid: auth?.user?.uid || "",
+          access_token: auth?.accessToken || "",
+        }),
+      });
+      state.piUsername = saved.pi_username;
+      $("pi-signin-btn").textContent = `Pi: @${saved.pi_username}`;
+      $("host-sub").textContent = `@${saved.pi_username} · Pi Verified`;
+      showToast(`Signed in as @${saved.pi_username}! All seals now use your Pi identity.`);
+      await refreshAll();
+    } catch (err) {
+      showToast(err?.message || "Pi Sign-In requires Pi Sandbox or Pi Browser.");
+    }
+  });
+
   // Boot
   const st = await api("/api/state");
+  state.piSandbox = Boolean(st.pi_sandbox);
+  state.piUsername = st.pi_username || "";
   $("gate-title").textContent = st.gate_name;
   document.title = `${st.gate_name} — AI Agent Firewall & Proof-of-Human Signer`;
   $("key-fp").textContent = st.key_fingerprint;
-  if (st.pi_username) $("host-sub").textContent = `@${st.pi_username} · Pi Desktop SoloHost`;
+  if (st.pi_username) {
+    $("host-sub").textContent = st.pi_authenticated
+      ? `@${st.pi_username} · Pi Verified`
+      : `@${st.pi_username} · Pi Desktop SoloHost`;
+    if (st.pi_authenticated) $("pi-signin-btn").textContent = `Pi: @${st.pi_username}`;
+  }
   if (st.pin_enabled) $("lock-btn").classList.remove("hidden");
   renderTopAndStats(st.stats, st.policy);
   if (st.call_code) renderCallCode(st.call_code);

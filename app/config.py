@@ -29,6 +29,8 @@ class Settings:
     approval_threshold: float
     auto_scrub_secrets: bool
     pi_username: str
+    pi_sandbox: bool
+    pi_validation_key: str
     data_dir: Path
     session_secret: str
 
@@ -67,6 +69,8 @@ def load_settings() -> Settings:
         approval_threshold=_parse_float(os.getenv("APPROVAL_THRESHOLD"), 5.0),
         auto_scrub_secrets=_parse_bool(os.getenv("AUTO_SCRUB_SECRETS"), True),
         pi_username=(os.getenv("PI_USERNAME") or "").strip(),
+        pi_sandbox=_parse_bool(os.getenv("PI_SANDBOX"), True),
+        pi_validation_key=(os.getenv("PI_VALIDATION_KEY") or "").strip(),
         data_dir=data_dir,
         session_secret=session_secret,
     )
