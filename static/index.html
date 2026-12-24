@@ -3,59 +3,63 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VaultDesk — Private Local Document Vault</title>
+  <title>HumanGate — AI Agent Firewall &amp; Proof-of-Human Signer</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <!-- Optional PIN Lock Overlay -->
-  <div id="pin-overlay" class="pin-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+  <div id="pin-overlay" class="pin-overlay hidden" role="dialog" aria-modal="true">
     <div class="pin-card">
-      <img src="/static/logo.svg" alt="VaultDesk" width="44" height="44" />
-      <h2 id="pin-title">VaultDesk Locked</h2>
-      <p class="muted">Enter your local access PIN to decrypt your session.</p>
+      <img src="/static/logo.svg" alt="HumanGate" width="46" height="46" />
+      <h2>HumanGate Locked</h2>
+      <p class="muted">Enter your local PIN to unlock approvals and signing.</p>
       <form id="pin-form">
         <input id="pin-input" type="password" autocomplete="current-password" placeholder="Enter PIN" required />
-        <button type="submit" class="btn btn-primary btn-full">Unlock Local Vault</button>
+        <button type="submit" class="btn btn-primary btn-full">Unlock</button>
       </form>
       <p id="pin-error" class="error-text hidden"></p>
     </div>
   </div>
 
   <div class="shell">
-    <!-- Sidebar (Desktop) -->
+    <!-- Sidebar -->
     <aside class="sidebar">
       <div class="brand">
-        <img src="/static/logo.svg" alt="VaultDesk logo" width="32" height="32" />
+        <img src="/static/logo.svg" alt="HumanGate logo" width="34" height="34" />
         <div>
-          <div id="vault-title" class="brand-name">VaultDesk</div>
+          <div id="gate-title" class="brand-name">HumanGate</div>
           <div id="host-sub" class="brand-sub">Pi Desktop · SoloHost</div>
         </div>
       </div>
 
       <nav class="nav" aria-label="Primary">
-        <button class="nav-item active" data-view="ask">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span>Ask &amp; Insights</span>
-        </button>
-        <button class="nav-item" data-view="vault">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Z"/></svg>
-          <span>Documents</span>
-          <span id="nav-doc-count" class="pill-count">0</span>
-        </button>
-        <button class="nav-item" data-view="guardrails">
+        <button class="nav-item active" data-view="firewall">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5.5 3.4 9.7 8 11 4.6-1.3 8-5.5 8-11V5l-8-3Z"/></svg>
-          <span>MCP &amp; Audit</span>
+          <span>AI Firewall</span>
+          <span id="nav-pending" class="pill-count hidden">0</span>
+        </button>
+        <button class="nav-item" data-view="seal">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 12 2 2 4-4"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>
+          <span>Seal &amp; Verify</span>
+        </button>
+        <button class="nav-item" data-view="call">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92Z"/></svg>
+          <span>Live Call Code</span>
+        </button>
+        <button class="nav-item" data-view="policy">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+          <span>Rules &amp; Audit</span>
         </button>
       </nav>
 
-      <div class="sovereignty-card">
-        <div class="sov-head">
-          <span class="pulse-dot"></span>
-          <strong>Local Sovereignty</strong>
+      <div class="key-card">
+        <div class="key-head">
+          <span class="dot-green"></span>
+          <strong>Local Human Key</strong>
         </div>
-        <div class="sov-metric"><span id="sov-bytes">0 B</span> outbound</div>
-        <div class="sov-sub">100% inside your SoloHost container · <span id="sov-db">0 KB</span> SQLite</div>
+        <code id="key-fp" class="key-fp">HG-....</code>
+        <div class="muted">Ed25519 private key stays 100% on your Pi Desktop · 0 B sent to cloud</div>
       </div>
 
       <footer class="sidebar-footer">
@@ -65,198 +69,259 @@
       </footer>
     </aside>
 
-    <!-- Main Workspace -->
+    <!-- Main Area -->
     <main class="main">
-      <!-- Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <span class="sovereignty-pill" title="Verified zero bytes transmitted outside your container">
-            <span class="dot-green"></span>
-            <span id="top-sov-text">0 B Outbound · Local Only</span>
+          <span class="status-pill" id="live-status-pill">
+            <span class="dot-green" id="live-status-dot"></span>
+            <span id="live-status-text">Firewall Active · 0 B Cloud</span>
           </span>
-          <span id="mcp-pill" class="mcp-pill">MCP: Guarded Summaries</span>
+          <span class="cap-pill" id="cap-pill">Spend Today: 0.00 π / 25.00 π</span>
         </div>
         <div class="topbar-actions">
-          <button id="sample-pack-btn" class="btn btn-secondary btn-sm" type="button">Load Sample Pack</button>
-          <button id="open-upload-btn" class="btn btn-primary btn-sm" type="button">+ Add Document</button>
+          <button id="kill-switch-btn" class="btn btn-danger btn-sm" type="button">
+            Master Kill Switch: OFF
+          </button>
         </div>
       </header>
 
-      <!-- View 1: Ask & Insights -->
-      <section id="view-ask" class="view active">
+      <!-- TAB 1: AI FIREWALL & PHONE KILL-SWITCH -->
+      <section id="view-firewall" class="view active">
         <div class="metrics-grid">
           <article class="metric-card">
-            <span class="metric-label">Documents Indexed</span>
-            <strong id="m-docs" class="metric-value">0</strong>
-            <span class="metric-hint">Stored in local SQLite FTS5</span>
+            <span class="metric-label">Waiting for Your Tap</span>
+            <strong id="m-pending" class="metric-value">0</strong>
+            <span class="metric-hint">Frozen AI agent actions</span>
           </article>
           <article class="metric-card">
-            <span class="metric-label">Tracked Expenses</span>
-            <strong id="m-spend" class="metric-value">$0.00</strong>
-            <span id="m-spend-hint" class="metric-hint">Auto-extracted from receipts</span>
+            <span class="metric-label">Pi Protected</span>
+            <strong id="m-saved" class="metric-value">0.00 π</strong>
+            <span class="metric-hint">Blocked above your limit</span>
           </article>
           <article class="metric-card">
-            <span class="metric-label">Upcoming Deadlines</span>
-            <strong id="m-deadlines" class="metric-value">0</strong>
-            <span id="m-deadline-hint" class="metric-hint">Renewals, due dates &amp; warranties</span>
+            <span class="metric-label">Secrets Scrubbed</span>
+            <strong id="m-scrubbed" class="metric-value">0</strong>
+            <span class="metric-hint">Keys &amp; seed phrases caught</span>
           </article>
           <article class="metric-card">
-            <span class="metric-label">Blocked Agent Exports</span>
-            <strong id="m-blocked" class="metric-value">0</strong>
-            <span class="metric-hint">Enforced by MCP guardrails</span>
+            <span class="metric-label">Human Seals Issued</span>
+            <strong id="m-seals" class="metric-value">0</strong>
+            <span class="metric-hint">Real Ed25519 signatures</span>
           </article>
         </div>
 
-        <!-- Ask Box -->
-        <section class="panel ask-panel">
-          <div class="panel-head">
-            <div>
-              <h1>Ask your local vault</h1>
-              <p class="muted">Plain-English answers with clickable page &amp; line citations — zero cloud API calls.</p>
-            </div>
-          </div>
-          <form id="ask-form" class="ask-form">
-            <input
-              id="ask-input"
-              type="text"
-              placeholder="e.g. When does my apartment lease auto-renew, and how much did I spend on software?"
-              autocomplete="off"
-            />
-            <button type="submit" class="btn btn-primary">Ask</button>
-          </form>
-          <div class="prompt-chips">
-            <button type="button" class="chip" data-q="When does my apartment lease auto-renew, and how much did I spend on software?">Lease renewal + software spend</button>
-            <button type="button" class="chip" data-q="When does my ThinkPad warranty expire?">ThinkPad warranty expiry</button>
-            <button type="button" class="chip" data-q="What is due on Client Invoice 104?">Client Invoice #104</button>
-          </div>
-
-          <div id="answer-box" class="answer-box hidden">
-            <div class="answer-meta">
-              <span class="badge badge-green">0 B outbound</span>
-              <span id="answer-engine" class="muted">local-fts5-deterministic</span>
-            </div>
-            <div id="answer-text" class="answer-text"></div>
-            <div id="citation-list" class="citation-list"></div>
-          </div>
-        </section>
-
-        <!-- Two-Column Insights: Deadlines + Spend Breakdown -->
-        <div class="split-grid">
-          <section class="panel">
-            <div class="panel-head">
-              <h2>Deadlines &amp; Renewals</h2>
-              <span class="muted">Auto-detected dates</span>
-            </div>
-            <div id="deadlines-list" class="stack-list"></div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <h2>Spend by Category</h2>
-              <span class="muted">Excludes client income</span>
-            </div>
-            <div id="spend-bars" class="spend-bars"></div>
-          </section>
-        </div>
-      </section>
-
-      <!-- View 2: Documents -->
-      <section id="view-vault" class="view">
-        <section class="panel">
+        <!-- 1-Click Live Attack Demo -->
+        <section class="panel demo-panel">
           <div class="panel-head wrap">
             <div>
-              <h1>Local Document Vault</h1>
-              <p class="muted">Click any document to inspect extracted fields and full source text.</p>
-            </div>
-            <div class="filter-row">
-              <input id="doc-search" type="search" placeholder="Filter documents..." />
-              <select id="doc-category">
-                <option value="all">All categories</option>
-                <option value="Housing & Lease">Housing &amp; Lease</option>
-                <option value="Software & SaaS">Software &amp; SaaS</option>
-                <option value="Income">Income</option>
-                <option value="Hardware & Warranty">Hardware &amp; Warranty</option>
-                <option value="Utilities & Bills">Utilities &amp; Bills</option>
-                <option value="Receipts & Retail">Receipts &amp; Retail</option>
-                <option value="General">General</option>
-              </select>
+              <h1>Test What a Normal LLM Cannot Do</h1>
+              <p class="muted">Click any button below to simulate a real AI agent (OpenClaw or Hermes) hitting HumanGate right now.</p>
             </div>
           </div>
-
-          <!-- Inline Dropzone -->
-          <div id="dropzone" class="dropzone">
-            <input id="file-input" type="file" accept=".pdf,.txt,.md,.csv,.json" hidden />
-            <div class="dropzone-copy">
-              <strong>Drop a PDF, receipt, Markdown, or CSV here</strong>
-              <span class="muted">Parsed &amp; indexed 100% locally — nothing leaves your SoloHost container.</span>
-            </div>
-            <div class="dropzone-actions">
-              <button id="browse-btn" class="btn btn-primary btn-sm" type="button">Choose File</button>
-              <button id="quick-note-btn" class="btn btn-secondary btn-sm" type="button">Paste Text / Receipt</button>
-            </div>
+          <div class="demo-grid">
+            <button id="sim-leak-btn" class="demo-btn" type="button">
+              <span class="badge badge-red">1 · Secret Leak Attack</span>
+              <strong>Agent leaks seed phrase &amp; API key</strong>
+              <span class="muted">Watch HumanGate scrub secrets before they leave your computer.</span>
+            </button>
+            <button id="sim-spend-btn" class="demo-btn" type="button">
+              <span class="badge badge-amber">2 · Runaway Spend (25 π)</span>
+              <strong>Hermes tries to spend 25 π (Limit: 5 π)</strong>
+              <span class="muted">Freezes mid-action until you tap Approve &amp; Seal or Block below.</span>
+            </button>
+            <button id="sim-safe-btn" class="demo-btn" type="button">
+              <span class="badge badge-green">3 · Safe Micro-Task (2 π)</span>
+              <strong>OpenClaw runs a 2 π task</strong>
+              <span class="muted">Under your 5 π rule — auto-approved &amp; counted in your daily cap.</span>
+            </button>
           </div>
 
-          <div id="documents-list" class="doc-grid"></div>
+          <!-- Live Scrubber Diff Box -->
+          <div id="scrub-result" class="scrub-box hidden">
+            <div class="scrub-head">
+              <strong>Live Secret Scrubber Intercepted Outbound Prompt</strong>
+              <span id="scrub-count-badge" class="badge badge-red">0 scrubbed</span>
+            </div>
+            <div class="diff-grid">
+              <div>
+                <div class="diff-label">What the AI Agent Tried to Send</div>
+                <pre id="scrub-before" class="code-box code-danger"></pre>
+              </div>
+              <div>
+                <div class="diff-label">What HumanGate Safely Allowed Out</div>
+                <pre id="scrub-after" class="code-box code-safe"></pre>
+              </div>
+            </div>
+            <div id="scrub-findings" class="findings-row"></div>
+          </div>
+        </section>
+
+        <!-- Pending Approvals & Activity -->
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Phone Approval Queue &amp; Agent Activity</h2>
+              <p class="muted">Frozen actions wait here until you tap <strong>Approve &amp; Seal</strong> (signs with your real human key) or <strong>Block</strong>.</p>
+            </div>
+            <button id="refresh-actions-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <div id="actions-list" class="stack-list"></div>
         </section>
       </section>
 
-      <!-- View 3: Guarded MCP & Audit Log -->
-      <section id="view-guardrails" class="view">
+      <!-- TAB 2: SEAL & VERIFY (PROOF-OF-HUMAN ANTI-FORGERY) -->
+      <section id="view-seal" class="view">
         <div class="split-grid">
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h1>Guarded Local MCP Server</h1>
-                <p class="muted">Let SoloHost agents (<strong>OpenClaw</strong>, <strong>Hermes</strong>) check deadlines &amp; spend without ever exposing raw files.</p>
+                <h1>1. Stamp with Proof-of-Human Seal</h1>
+                <p class="muted">Sign any invoice, contract, or message with your local Ed25519 key. Zero data leaves your Pi Desktop.</p>
               </div>
             </div>
-            <div class="endpoint-box">
-              <span class="muted">Local JSON-RPC Endpoint</span>
-              <code>POST /mcp</code>
-            </div>
-
-            <div class="mode-group" role="radiogroup" aria-label="MCP policy mode">
-              <label class="mode-option">
-                <input type="radio" name="mcp_mode" value="off" />
-                <div>
-                  <strong>Off</strong>
-                  <p class="muted">Block all external agent queries.</p>
-                </div>
+            <form id="seal-form" class="form-stack">
+              <label>
+                <span>Document Title</span>
+                <input id="seal-title" type="text" value="Client Invoice #104 — Design Milestone" required />
               </label>
-              <label class="mode-option">
-                <input type="radio" name="mcp_mode" value="summaries_only" />
-                <div>
-                  <strong>Guarded Summaries (Recommended)</strong>
-                  <p class="muted">Allow <code>vault_list_deadlines</code> &amp; <code>vault_spend_summary</code>. Block snippets &amp; raw files.</p>
-                </div>
+              <label>
+                <span>Text to Stamp (Invoice, Contract, or Payment Confirmation)</span>
+                <textarea id="seal-content" rows="6" required>Invoice #104 — Approved by Amara Okafor
+Client: Kora Studio Ltd.
+Deliverable: Brand Identity &amp; Mobile UI Kit
+Total Amount Due: 150.00 PI
+Payment Wallet: pi-wallet-kora-verified</textarea>
               </label>
-              <label class="mode-option">
-                <input type="radio" name="mcp_mode" value="read_only_citations" />
-                <div>
-                  <strong>Read-Only Citations</strong>
-                  <p class="muted">Also allow short cited snippets via <code>vault_search_citations</code>. Raw file export stays permanently blocked.</p>
-                </div>
-              </label>
-            </div>
-
-            <div class="sim-section">
-              <h3>Test Agent Guardrails Live</h3>
-              <p class="muted">Simulate an OpenClaw or Hermes tool call hitting <code>/mcp</code> right now:</p>
-              <div class="sim-buttons">
-                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_list_deadlines">OpenClaw: Check Deadlines</button>
-                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_spend_summary">Hermes: Spend Summary</button>
-                <button class="btn btn-secondary btn-sm sim-btn" data-tool="vault_search_citations">OpenClaw: Search Snippets</button>
-                <button class="btn btn-danger btn-sm sim-btn" data-tool="vault_export_raw_document">Hermes: Export Raw File (Blocked)</button>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Stamp with Human Seal</button>
+                <label class="btn btn-secondary btn-sm file-btn">
+                  Or Stamp Any File
+                  <input id="seal-file-input" type="file" hidden />
+                </label>
               </div>
-              <pre id="sim-output" class="code-box hidden"></pre>
+            </form>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>2. Forgery &amp; Tamper Detector</h2>
+                <p class="muted">Verify any signed text below—or click <strong>Test Forgery</strong> to alter 1 digit and watch the seal break.</p>
+              </div>
+            </div>
+            <div class="form-stack">
+              <label>
+                <span>Document Text to Check</span>
+                <textarea id="verify-content" rows="5" placeholder="Stamp a document on the left first, or paste signed text here..."></textarea>
+              </label>
+              <label>
+                <span>Cryptographic Seal (Ed25519 JSON)</span>
+                <textarea id="verify-seal-json" rows="4" class="mono-input" placeholder="Seal JSON appears here automatically when you stamp a document..."></textarea>
+              </label>
+              <div class="btn-row">
+                <button id="verify-now-btn" class="btn btn-primary" type="button">Verify Seal Now</button>
+                <button id="tamper-test-btn" class="btn btn-danger btn-sm" type="button">Test Forgery (Change 150 PI -> 1,500 PI)</button>
+              </div>
+              <div id="verify-verdict" class="verdict-box hidden"></div>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Your Issued Proof-of-Human Seals</h2>
+              <p class="muted">Click any seal to load it into the Forgery Detector above.</p>
+            </div>
+          </div>
+          <div id="seals-list" class="stack-list"></div>
+        </section>
+      </section>
+
+      <!-- TAB 3: LIVE 60-SECOND ANTI-DEEPFAKE CALL CODE -->
+      <section id="view-call" class="view">
+        <div class="split-grid">
+          <section class="panel call-hero">
+            <span class="badge badge-green">Anti-Deepfake Voice &amp; Video Protection</span>
+            <h1>Your Live 60-Second Human Code</h1>
+            <p class="muted">On a phone or video call and want to prove you're really you (not an AI voice clone)? Read this rotating code aloud—it changes every 60 seconds and is generated solely on your Pi Desktop.</p>
+            <div id="call-code-display" class="call-code-box">LOADING...</div>
+            <div class="countdown-wrap">
+              <div class="countdown-meta">
+                <span>Refreshes automatically</span>
+                <strong id="call-seconds">60s left</strong>
+              </div>
+              <div class="bar-track"><div id="call-bar" class="bar-fill" style="width:100%"></div></div>
+            </div>
+            <div class="btn-row">
+              <button id="copy-call-btn" class="btn btn-secondary btn-sm" type="button">Copy Live Code</button>
+              <button id="prefill-verify-btn" class="btn btn-primary btn-sm" type="button">Test Valid Code -></button>
             </div>
           </section>
 
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>Live Local Audit Log</h2>
-                <p class="muted">Every document ingestion, query, and agent decision recorded on disk.</p>
+                <h2>Verify a Caller's Code</h2>
+                <p class="muted">Ask the person calling you to read their live HumanGate code and type it here.</p>
+              </div>
+            </div>
+            <form id="call-verify-form" class="form-stack">
+              <label>
+                <span>Spoken Code</span>
+                <input id="call-verify-input" type="text" placeholder="e.g. CEDAR-482-910-ORBIT" required />
+              </label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Verify Real Human</button>
+                <button id="test-fake-call-btn" class="btn btn-danger btn-sm" type="button">Simulate Fake Scammer Code</button>
+              </div>
+            </form>
+            <div id="call-verdict" class="verdict-box hidden"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 4: POLICY RULES & AUDIT LOG -->
+      <section id="view-policy" class="view">
+        <div class="split-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h1>Your Safety Rules</h1>
+                <p class="muted">Changes apply immediately to all agents (and `/mcp` calls from OpenClaw &amp; Hermes).</p>
+              </div>
+            </div>
+            <form id="policy-form" class="form-stack">
+              <label>
+                <span>Daily Spend Cap (Pi / π)</span>
+                <input id="pol-daily-cap" type="number" step="0.5" min="0" required />
+              </label>
+              <label>
+                <span>Freeze &amp; Require My Phone Approval Above (Pi / π)</span>
+                <input id="pol-threshold" type="number" step="0.5" min="0" required />
+              </label>
+              <label class="toggle-row">
+                <input id="pol-scrub" type="checkbox" />
+                <div>
+                  <strong>Auto-Scrub Secrets &amp; Seed Phrases</strong>
+                  <div class="muted">Automatically redact private keys, seed phrases, API keys &amp; credit cards.</div>
+                </div>
+              </label>
+              <button type="submit" class="btn btn-primary">Save Rules</button>
+            </form>
+
+            <div class="mcp-note">
+              <strong>Connect OpenClaw / Hermes Locally</strong>
+              <p class="muted">Point your SoloHost agent to <code>POST /mcp</code> to route spend requests, secret scrubbing, and anti-deepfake call checks through HumanGate.</p>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Local Security Audit Trail</h2>
+                <p class="muted">Every frozen spend, scrubbed secret, issued seal, and tamper alert.</p>
               </div>
               <button id="refresh-audit-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
             </div>
@@ -267,56 +332,13 @@
     </main>
   </div>
 
-  <!-- Mobile Bottom Navigation (Pi Browser via SoloHost Remote) -->
+  <!-- Mobile Bottom Nav (Pi Browser via SoloHost Remote) -->
   <nav class="mobile-nav" aria-label="Mobile navigation">
-    <button class="mobile-nav-item active" data-view="ask">Ask</button>
-    <button class="mobile-nav-item" data-view="vault">Docs</button>
-    <button class="mobile-nav-item" data-view="guardrails">MCP &amp; Audit</button>
+    <button class="mobile-nav-item active" data-view="firewall">Firewall</button>
+    <button class="mobile-nav-item" data-view="seal">Seal</button>
+    <button class="mobile-nav-item" data-view="call">Call Code</button>
+    <button class="mobile-nav-item" data-view="policy">Rules</button>
   </nav>
-
-  <!-- Source Citation / Document Drawer -->
-  <div id="drawer" class="drawer hidden" role="dialog" aria-modal="true">
-    <div class="drawer-backdrop" id="drawer-close-bg"></div>
-    <div class="drawer-panel">
-      <div class="drawer-head">
-        <div>
-          <span id="drawer-cat" class="badge"></span>
-          <h2 id="drawer-title">Document</h2>
-        </div>
-        <div class="drawer-actions">
-          <button id="drawer-delete-btn" class="btn btn-danger btn-sm" type="button">Delete</button>
-          <button id="drawer-close-btn" class="btn btn-ghost btn-sm" type="button">Close</button>
-        </div>
-      </div>
-      <div id="drawer-meta" class="drawer-meta"></div>
-      <div id="drawer-body" class="drawer-body"></div>
-    </div>
-  </div>
-
-  <!-- Quick Note / Upload Modal -->
-  <div id="note-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="note-modal-bg"></div>
-    <div class="modal-card">
-      <div class="panel-head">
-        <h2>Add Receipt or Text Note</h2>
-        <button id="note-modal-close" class="btn btn-ghost btn-sm" type="button">Close</button>
-      </div>
-      <form id="note-form" class="modal-form">
-        <label>
-          <span>Title</span>
-          <input id="note-title" type="text" placeholder="e.g. Electric Bill Dec 2026" required />
-        </label>
-        <label>
-          <span>Receipt / Contract / Note Text</span>
-          <textarea id="note-content" rows="7" placeholder="Paste receipt text, invoice details, or contract clause..." required></textarea>
-        </label>
-        <div class="modal-foot">
-          <button type="button" id="note-upload-switch" class="btn btn-secondary btn-sm">Upload PDF / File Instead</button>
-          <button type="submit" class="btn btn-primary btn-sm">Save to Local Vault</button>
-        </div>
-      </form>
-    </div>
-  </div>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>

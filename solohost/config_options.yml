@@ -1,53 +1,53 @@
-title: VaultDesk Setup
-eyebrow: SoloHost Local Vault
-description: Configure your 100% local AI document & receipt vault on Pi Desktop. Works completely offline by default with zero cloud uploads.
-footer_hint: All documents and audit logs stay inside your local SoloHost volume. Reach your vault on mobile via Pi Browser (SoloHost Remote).
+title: HumanGate Setup
+eyebrow: SoloHost AI Firewall & Proof-of-Human Signer
+description: Protect your Pi Desktop AI agents (OpenClaw, Hermes) with hard spending caps, live secret scrubbing, a mobile Kill Switch, and local Ed25519 Proof-of-Human signing.
+footer_hint: Your Ed25519 private signing key never leaves your local SoloHost volume. Approve actions or read live anti-deepfake call codes from your phone via Pi Browser (SoloHost Remote).
 output_file: .env
 after_save: >
-  Settings saved. Start or reinstall VaultDesk in Pi Desktop to apply changes.
+  Settings saved. Start or reinstall HumanGate in Pi Desktop to apply changes.
 fixed_values:
   - name: PI_USERNAME
     detect: pi_username
   - name: DATA_DIR
     value: "/data"
 fields:
-  - name: VAULT_TITLE
-    label: Vault display name
+  - name: GATE_NAME
+    label: Display name
     type: text
     required: true
-    default: "VaultDesk"
-    help: Name shown at the top of your local vault interface.
-    env_comment: Display name shown in the VaultDesk UI header
-  - name: VAULT_PIN
-    label: Access PIN (optional)
+    default: "HumanGate"
+    help: Name shown at the top of your HumanGate security console.
+    env_comment: Display name shown in the HumanGate UI header
+  - name: DAILY_SPEND_CAP
+    label: Daily AI agent spend cap (Pi)
+    type: number
+    required: true
+    default: "25"
+    help: Maximum total Pi per day AI agents may spend before HumanGate freezes every action for your approval.
+    env_comment: Daily spend limit in Pi for autonomous AI agents
+  - name: APPROVAL_THRESHOLD
+    label: Require phone approval above (Pi)
+    type: number
+    required: true
+    default: "5"
+    help: Any single AI agent action above this Pi amount is frozen mid-flight until you tap Approve or Block.
+    env_comment: Single-action Pi threshold requiring human approval
+  - name: AUTO_SCRUB_SECRETS
+    label: Auto-scrub secrets & wallet seed phrases
+    type: select
+    required: true
+    default: "true"
+    help: Automatically redacts wallet seed phrases, private keys, API keys, and payment cards before AI agents send prompts out.
+    env_comment: Enable automatic outbound secret redaction (true or false)
+    options:
+      - value: "true"
+        label: Enabled (Recommended) — redact secrets automatically
+      - value: "false"
+        label: Disabled — monitor only without redaction
+  - name: GATE_PIN
+    label: Approval PIN (optional)
     type: password
     preserve_if_blank: true
     default: ""
-    help: Optional passphrase or PIN to lock your vault UI. Leave blank to open directly on Pi Desktop.
-    env_comment: Optional local access PIN (leave blank to disable)
-  - name: MCP_MODE
-    label: Guarded Local MCP access (for OpenClaw / Hermes)
-    type: select
-    required: true
-    default: "summaries_only"
-    help: Controls what other local SoloHost AI agents can read at /mcp. Full raw file export is permanently blocked.
-    env_comment: Policy mode for local JSON-RPC MCP endpoint (/mcp)
-    options:
-      - value: "off"
-        label: Off — block all external agent queries
-      - value: "summaries_only"
-        label: Guarded Summaries — allow spend & deadline totals only (Recommended)
-      - value: "read_only_citations"
-        label: Read-Only Citations — also allow short cited snippets
-  - name: LOCAL_LLM_URL
-    label: Optional local LLM URL (Ollama / Docker Model Runner)
-    type: text
-    default: ""
-    help: Leave blank to use VaultDesk's built-in 0-dependency local engine. Only local/LAN OpenAI-compatible URLs are allowed (e.g. http://host.docker.internal:11434).
-    env_comment: Optional loopback/LAN OpenAI-compatible local model endpoint
-  - name: LOCAL_LLM_MODEL
-    label: Optional local LLM model name
-    type: text
-    default: ""
-    help: Model name to query when a Local LLM URL is set (e.g. llama3.2 or gemma3). Ignored if Local LLM URL is blank.
-    env_comment: Optional model identifier for local LLM endpoint
+    help: Optional PIN to lock approvals, Kill Switch, and signing. Leave blank to open directly on Pi Desktop.
+    env_comment: Optional PIN for HumanGate web UI (leave blank to disable)

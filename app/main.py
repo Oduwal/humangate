@@ -1,4 +1,4 @@
-"""VaultDesk FastAPI application — UI, REST API, Privacy Policy, and Guarded Local MCP."""
+"""HumanGate FastAPI application — Agent Firewall, Phone Kill-Switch & Ed25519 Proof-of-Human Signer."""
 from __future__ import annotations
 
 import hashlib
@@ -11,77 +11,184 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import VALID_MCP_MODES, Settings, load_settings
-from .database import VaultDB
-from .extractor import analyze_document
-from .mcp_server import get_active_mcp_mode, handle_mcp_rpc
-from .qa_engine import answer_question
-from .sample_data import SAMPLE_DOCUMENTS
+from .config import Settings, load_settings
+from .crypto_engine import CryptoEngine
+from .database import GateDB
+from .firewall import scrub_secrets
+from .mcp_server import handle_mcp_rpc
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
-
-SESSION_COOKIE = "vaultdesk_session"
+SESSION_COOKIE = "humangate_session"
 
 
 class PinRequest(BaseModel):
     pin: str
 
 
-class NoteCreateRequest(BaseModel):
+class PolicyUpdateRequest(BaseModel):
+    daily_spend_cap: float | None = None
+    approval_threshold: float | None = None
+    auto_scrub_secrets: bool | None = None
+    master_kill_switch: bool | None = None
+
+
+class AgentEvaluateRequest(BaseModel):
+    agent_name: str = "OpenClaw"
+    action_type: str = "payment"
+    description: str
+    target: str = "external-api"
+    amount: float = 0.0
+    currency: str = "PI"
+    payload: str = ""
+
+
+class ScrubRequest(BaseModel):
+    agent_name: str = "OpenClaw"
+    text: str
+
+
+class SealTextRequest(BaseModel):
     title: str
     content: str
+    kind: str = "document"
 
 
-class QueryRequest(BaseModel):
-    question: str
+class VerifyTextRequest(BaseModel):
+    content: str
+    seal: dict[str, Any]
 
 
-class McpModeRequest(BaseModel):
-    mcp_mode: str
-
-
-class McpSimulateRequest(BaseModel):
-    agent_name: str = "OpenClaw"
-    tool_name: str
-    arguments: dict[str, Any] = {}
+class CallCodeVerifyRequest(BaseModel):
+    code: str
 
 
 def _make_session_token(settings: Settings) -> str:
     return hmac.new(
         settings.session_secret.encode("utf-8"),
-        settings.vault_pin.encode("utf-8"),
+        settings.gate_pin.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
     settings = settings_override or load_settings()
-    db = VaultDB(settings.db_path)
+    db = GateDB(settings.db_path)
+    crypto = CryptoEngine(settings.key_path, settings.call_secret_path)
 
-    app = FastAPI(
-        title=settings.vault_title,
-        version="0.1.0",
-        docs_url="/api/docs",
-        redoc_url=None,
-    )
+    app = FastAPI(title=settings.gate_name, version="0.1.0", docs_url="/api/docs", redoc_url=None)
 
-    # Embedding-safe headers for Pi Desktop App Tab & mobile Pi Browser (SoloHost Remote)
     @app.middleware("http")
-    async def solo_host_headers(request: Request, call_next):
+    async def solohost_headers(request: Request, call_next):
         response = await call_next(request)
-        # Allow Pi Desktop WebView / SoloHost Remote loopback framing cleanly
-        response.headers["X-VaultDesk-Local-Only"] = "true"
-        response.headers["X-VaultDesk-Outbound-Bytes"] = "0"
+        response.headers["X-HumanGate-Local-Key"] = crypto.key_fingerprint()
+        response.headers["X-HumanGate-Outbound-Bytes"] = "0"
         response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api") else "public, max-age=60"
         return response
 
-    def require_unlocked(vaultdesk_session: str | None = Cookie(default=None)) -> None:
+    def get_live_policy() -> dict[str, Any]:
+        return {
+            "daily_spend_cap": float(db.get_policy_value("daily_spend_cap", str(settings.daily_spend_cap))),
+            "approval_threshold": float(db.get_policy_value("approval_threshold", str(settings.approval_threshold))),
+            "auto_scrub_secrets": db.get_policy_value(
+                "auto_scrub_secrets", "true" if settings.auto_scrub_secrets else "false"
+            ).lower()
+            == "true",
+            "master_kill_switch": db.get_policy_value("master_kill_switch", "false").lower() == "true",
+        }
+
+    def signer_label() -> str:
+        if settings.pi_username:
+            return f"@{settings.pi_username} (Pi SoloHost)"
+        return f"{settings.gate_name} Local Owner"
+
+    def require_unlocked(humangate_session: str | None = Cookie(default=None)) -> None:
         if not settings.pin_enabled:
             return
         expected = _make_session_token(settings)
-        if not vaultdesk_session or not hmac.compare_digest(vaultdesk_session, expected):
-            raise HTTPException(status_code=401, detail="Vault is locked. Enter your PIN to unlock.")
+        if not humangate_session or not hmac.compare_digest(humangate_session, expected):
+            raise HTTPException(status_code=401, detail="HumanGate is locked. Enter your PIN.")
+
+    def evaluate_agent_action(
+        *,
+        agent_name: str,
+        action_type: str,
+        description: str,
+        target: str,
+        amount: float,
+        currency: str = "PI",
+        raw_payload: str = "",
+    ) -> dict[str, Any]:
+        pol = get_live_policy()
+        scrub_res = scrub_secrets(raw_payload, enabled=pol["auto_scrub_secrets"])
+        secrets_count = scrub_res["secrets_scrubbed"]
+        clean_payload = scrub_res["clean_text"]
+        spent_now = db.spent_today()
+
+        if pol["master_kill_switch"]:
+            action = db.create_action(
+                agent_name=agent_name,
+                action_type=action_type,
+                description=description,
+                target=target,
+                amount=amount,
+                currency=currency,
+                status="BLOCKED_KILL_SWITCH",
+                reason="Master Kill Switch is ON — all autonomous agent actions are frozen.",
+                secrets_scrubbed=secrets_count,
+                scrub_findings=scrub_res["findings"],
+                clean_payload=clean_payload,
+            )
+            db.log_audit(
+                actor=f"agent:{agent_name}",
+                action=action_type,
+                decision="BLOCKED",
+                detail=f"Kill Switch stopped {amount:,.2f} PI action: {description}",
+                amount_saved=amount,
+                secrets_blocked=secrets_count,
+            )
+            return action
+
+        needs_human = False
+        reason = "Within daily cap and auto-approval threshold."
+        if amount > pol["approval_threshold"]:
+            needs_human = True
+            reason = (
+                f"FROZEN: {amount:,.2f} PI exceeds your {pol['approval_threshold']:,.2f} PI single-action limit. "
+                "Waiting for 1-tap human approval."
+            )
+        elif spent_now + amount > pol["daily_spend_cap"]:
+            needs_human = True
+            reason = (
+                f"FROZEN: Would push daily spend ({spent_now + amount:,.2f} PI) above your "
+                f"{pol['daily_spend_cap']:,.2f} PI daily cap."
+            )
+        elif secrets_count > 0:
+            reason = f"ALLOWED AFTER SCRUBBING: Redacted {secrets_count} secret(s) before outbound dispatch."
+
+        status = "PENDING_HUMAN_APPROVAL" if needs_human else "AUTO_ALLOWED"
+        action = db.create_action(
+            agent_name=agent_name,
+            action_type=action_type,
+            description=description,
+            target=target,
+            amount=amount,
+            currency=currency,
+            status=status,
+            reason=reason,
+            secrets_scrubbed=secrets_count,
+            scrub_findings=scrub_res["findings"],
+            clean_payload=clean_payload,
+        )
+        db.log_audit(
+            actor=f"agent:{agent_name}",
+            action=action_type,
+            decision="FROZEN" if needs_human else ("SCRUBBED" if secrets_count else "ALLOWED"),
+            detail=reason,
+            amount_saved=0.0,
+            secrets_blocked=secrets_count,
+        )
+        return action
 
     @app.get("/", response_class=HTMLResponse)
     async def serve_index():
@@ -93,50 +200,51 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        stats = db.sovereignty_stats()
         return {
             "status": "ok",
-            "app": settings.vault_title,
-            "documents": stats["document_count"],
-            "outbound_bytes": stats["outbound_bytes"],
-            "mcp_mode": get_active_mcp_mode(db, settings),
+            "app": settings.gate_name,
+            "key_fingerprint": crypto.key_fingerprint(),
+            "outbound_bytes": 0,
+            "kill_switch": get_live_policy()["master_kill_switch"],
         }
 
-    @app.get("/api/config")
-    async def get_config(vaultdesk_session: str | None = Cookie(default=None)):
+    @app.get("/api/state")
+    async def get_state(humangate_session: str | None = Cookie(default=None)):
         unlocked = True
         if settings.pin_enabled:
             unlocked = bool(
-                vaultdesk_session
-                and hmac.compare_digest(vaultdesk_session, _make_session_token(settings))
+                humangate_session
+                and hmac.compare_digest(humangate_session, _make_session_token(settings))
             )
+        pol = get_live_policy()
         return {
-            "vault_title": settings.vault_title,
+            "gate_name": settings.gate_name,
             "pi_username": settings.pi_username,
+            "signer_label": signer_label(),
+            "key_fingerprint": crypto.key_fingerprint(),
+            "public_key_b64": crypto.public_key_b64(),
             "pin_enabled": settings.pin_enabled,
             "unlocked": unlocked,
-            "mcp_mode": get_active_mcp_mode(db, settings),
-            "local_llm_configured": bool(settings.local_llm_url),
-            "local_llm_model": settings.local_llm_model or None,
-            "sovereignty": db.sovereignty_stats(),
+            "policy": pol,
+            "stats": db.dashboard_stats(),
+            "call_code": crypto.get_live_call_code(),
         }
 
     @app.post("/api/auth/unlock")
     async def unlock(body: PinRequest, response: Response):
         if not settings.pin_enabled:
             return {"unlocked": True}
-        if not hmac.compare_digest(body.pin.strip(), settings.vault_pin):
-            db.log_event("user:web", "auth_unlock", "vault_pin", "BLOCKED", "Incorrect PIN attempt", 0)
+        if not hmac.compare_digest(body.pin.strip(), settings.gate_pin):
+            db.log_audit("user:web", "pin_unlock", "BLOCKED", "Incorrect PIN entered")
             raise HTTPException(status_code=401, detail="Incorrect PIN.")
-        token = _make_session_token(settings)
         response.set_cookie(
             key=SESSION_COOKIE,
-            value=token,
+            value=_make_session_token(settings),
             httponly=True,
             samesite="lax",
             max_age=60 * 60 * 24 * 7,
         )
-        db.log_event("user:web", "auth_unlock", "vault_pin", "ALLOWED", "Vault unlocked locally", 0)
+        db.log_audit("user:web", "pin_unlock", "ALLOWED", "HumanGate unlocked locally")
         return {"unlocked": True}
 
     @app.post("/api/auth/logout")
@@ -144,153 +252,212 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         response.delete_cookie(SESSION_COOKIE)
         return {"unlocked": False}
 
-    @app.get("/api/documents")
-    async def list_documents(
-        category: str = "all",
-        search: str = "",
-        _: None = Depends(require_unlocked),
-    ):
-        return {"documents": db.list_documents(category=category, search=search)}
+    @app.post("/api/policy")
+    async def update_policy(body: PolicyUpdateRequest, _: None = Depends(require_unlocked)):
+        if body.daily_spend_cap is not None and body.daily_spend_cap >= 0:
+            db.set_policy_value("daily_spend_cap", str(round(body.daily_spend_cap, 2)))
+        if body.approval_threshold is not None and body.approval_threshold >= 0:
+            db.set_policy_value("approval_threshold", str(round(body.approval_threshold, 2)))
+        if body.auto_scrub_secrets is not None:
+            db.set_policy_value("auto_scrub_secrets", "true" if body.auto_scrub_secrets else "false")
+        if body.master_kill_switch is not None:
+            db.set_policy_value("master_kill_switch", "true" if body.master_kill_switch else "false")
+            db.log_audit(
+                "user:human",
+                "master_kill_switch",
+                "KILL_SWITCH_ON" if body.master_kill_switch else "KILL_SWITCH_OFF",
+                "All AI agents frozen" if body.master_kill_switch else "AI agent firewall resumed",
+            )
+        return {"policy": get_live_policy(), "stats": db.dashboard_stats()}
 
-    @app.get("/api/documents/{doc_id}")
-    async def get_document(doc_id: int, _: None = Depends(require_unlocked)):
-        doc = db.get_document(doc_id)
-        if not doc:
-            raise HTTPException(status_code=404, detail="Document not found.")
-        return {"document": doc}
+    @app.get("/api/actions")
+    async def list_actions(_: None = Depends(require_unlocked)):
+        return {"actions": db.list_actions(limit=30), "stats": db.dashboard_stats(), "policy": get_live_policy()}
 
-    @app.delete("/api/documents/{doc_id}")
-    async def delete_document(doc_id: int, _: None = Depends(require_unlocked)):
-        ok = db.delete_document(doc_id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Document not found.")
-        db.log_event("user:web", "document_delete", f"doc:{doc_id}", "ALLOWED", "Deleted local document", 0)
-        return {"deleted": True, "sovereignty": db.sovereignty_stats()}
+    @app.post("/api/firewall/evaluate")
+    async def api_evaluate_action(body: AgentEvaluateRequest, _: None = Depends(require_unlocked)):
+        action = evaluate_agent_action(
+            agent_name=body.agent_name,
+            action_type=body.action_type,
+            description=body.description,
+            target=body.target,
+            amount=body.amount,
+            currency=body.currency,
+            raw_payload=body.payload,
+        )
+        return {"action": action, "stats": db.dashboard_stats(), "audit": db.list_audit(limit=25)}
 
-    @app.post("/api/documents/upload")
-    async def upload_document(
+    @app.post("/api/firewall/scrub")
+    async def api_scrub(body: ScrubRequest, _: None = Depends(require_unlocked)):
+        pol = get_live_policy()
+        res = scrub_secrets(body.text, enabled=pol["auto_scrub_secrets"])
+        db.log_audit(
+            actor=f"agent:{body.agent_name}",
+            action="outbound_secret_scan",
+            decision="SCRUBBED" if res["secrets_scrubbed"] > 0 else "CLEAN",
+            detail=(
+                f"Scrubbed {res['secrets_scrubbed']} leaked secret(s) before leaving Pi Desktop"
+                if res["secrets_scrubbed"] > 0
+                else "Outbound prompt passed secret check cleanly"
+            ),
+            secrets_blocked=res["secrets_scrubbed"],
+        )
+        return {"result": res, "stats": db.dashboard_stats(), "audit": db.list_audit(limit=25)}
+
+    @app.post("/api/actions/{action_id}/approve")
+    async def approve_action(action_id: int, _: None = Depends(require_unlocked)):
+        act = db.get_action(action_id)
+        if not act:
+            raise HTTPException(status_code=404, detail="Action not found.")
+        if act["status"] != "PENDING_HUMAN_APPROVAL":
+            return {"action": act, "stats": db.dashboard_stats()}
+
+        approval_text = (
+            f"HumanGate Approval Receipt #{action_id}\n"
+            f"Agent: {act['agent_name']}\n"
+            f"Action: {act['description']}\n"
+            f"Target: {act['target']}\n"
+            f"Amount: {act['currency']} {act['amount']:,.2f}\n"
+            f"Approved By: {signer_label()}"
+        )
+        seal = crypto.sign_content(
+            kind="agent_approval",
+            title=f"Approved: {act['agent_name']} ({act['amount']:,.2f} PI)",
+            content_bytes=approval_text.encode("utf-8"),
+            signer_label=signer_label(),
+            metadata={"action_id": action_id, "agent": act["agent_name"], "amount": act["amount"], "currency": "PI"},
+        )
+        saved_seal = db.save_seal(
+            kind="agent_approval",
+            title=f"Approved: {act['agent_name']} ({act['amount']:,.2f} PI)",
+            content_text=approval_text,
+            seal=seal,
+        )
+        updated = db.update_action_decision(
+            action_id,
+            status="HUMAN_APPROVED",
+            reason=f"Approved & cryptographically sealed by human ({crypto.key_fingerprint()}).",
+            seal_id=saved_seal["id"],
+        )
+        db.log_audit(
+            actor="user:human",
+            action="approve_and_seal",
+            decision="APPROVED_SEALED",
+            detail=f"Approved {act['agent_name']} ({act['amount']:,.2f} PI) with Ed25519 Proof-of-Human seal #{saved_seal['id']}",
+        )
+        return {"action": updated, "seal_record": saved_seal, "stats": db.dashboard_stats()}
+
+    @app.post("/api/actions/{action_id}/block")
+    async def block_action(action_id: int, _: None = Depends(require_unlocked)):
+        act = db.get_action(action_id)
+        if not act:
+            raise HTTPException(status_code=404, detail="Action not found.")
+        if act["status"] != "PENDING_HUMAN_APPROVAL":
+            return {"action": act, "stats": db.dashboard_stats()}
+        updated = db.update_action_decision(
+            action_id,
+            status="HUMAN_BLOCKED",
+            reason=f"Stopped by human Kill-Switch decision — {act['amount']:,.2f} PI saved.",
+        )
+        db.log_audit(
+            actor="user:human",
+            action="block_agent_action",
+            decision="BLOCKED",
+            detail=f"Blocked {act['agent_name']} action ({act['description']}) — saved {act['amount']:,.2f} PI",
+            amount_saved=float(act["amount"]),
+        )
+        return {"action": updated, "stats": db.dashboard_stats()}
+
+    @app.get("/api/seals")
+    async def list_seals(_: None = Depends(require_unlocked)):
+        return {"seals": db.list_seals(limit=25), "key_fingerprint": crypto.key_fingerprint()}
+
+    @app.post("/api/seals/sign-text")
+    async def sign_text(body: SealTextRequest, _: None = Depends(require_unlocked)):
+        if not body.content.strip():
+            raise HTTPException(status_code=400, detail="Content to sign cannot be empty.")
+        seal = crypto.sign_content(
+            kind=body.kind,
+            title=body.title.strip() or "Signed Human Document",
+            content_bytes=body.content.encode("utf-8"),
+            signer_label=signer_label(),
+        )
+        record = db.save_seal(
+            kind=body.kind,
+            title=body.title.strip() or "Signed Human Document",
+            content_text=body.content,
+            seal=seal,
+        )
+        db.log_audit(
+            actor="user:human",
+            action="proof_of_human_sign",
+            decision="SEALED",
+            detail=f"Issued Ed25519 Proof-of-Human seal #{record['id']} for '{record['title']}'",
+        )
+        return {"seal_record": record, "stats": db.dashboard_stats()}
+
+    @app.post("/api/seals/sign-file")
+    async def sign_file(
         file: UploadFile = File(...),
         title: str = Form(default=""),
         _: None = Depends(require_unlocked),
     ):
-        raw_bytes = await file.read()
-        if not raw_bytes:
+        raw = await file.read()
+        if not raw:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        if len(raw_bytes) > 15 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="File exceeds 15 MB local limit.")
-        filename = file.filename or "document.txt"
-        parsed = analyze_document(filename, raw_bytes, custom_title=title)
-        doc = db.insert_document(**parsed)
-        db.log_event(
-            actor="user:web",
-            action="document_ingest",
-            target=doc["title"],
-            decision="ALLOWED",
-            detail=f"Parsed locally ({doc['doc_type']}, {doc['page_count']}p, {len(doc['chunks'])} chunks)",
-            outbound_bytes=0,
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 15 MB limit.")
+        fname = file.filename or "document.bin"
+        label = title.strip() or fname
+        seal = crypto.sign_content(
+            kind="file",
+            title=label,
+            content_bytes=raw,
+            signer_label=signer_label(),
+            metadata={"filename": fname, "bytes": len(raw)},
         )
-        return {"document": doc, "insights": db.get_insights(), "sovereignty": db.sovereignty_stats()}
-
-    @app.post("/api/documents/note")
-    async def create_note(body: NoteCreateRequest, _: None = Depends(require_unlocked)):
-        if not body.content.strip():
-            raise HTTPException(status_code=400, detail="Note content cannot be empty.")
-        safe_name = (body.title.strip() or "quick-note").lower().replace(" ", "-")[:40] + ".md"
-        parsed = analyze_document(safe_name, body.content.encode("utf-8"), custom_title=body.title)
-        doc = db.insert_document(**parsed)
-        db.log_event(
-            actor="user:web",
-            action="note_ingest",
-            target=doc["title"],
-            decision="ALLOWED",
-            detail=f"Indexed locally ({len(doc['chunks'])} chunks)",
-            outbound_bytes=0,
+        preview_txt = raw[:400].decode("utf-8", errors="replace")
+        record = db.save_seal(kind="file", title=label, content_text=preview_txt, seal=seal)
+        db.log_audit(
+            actor="user:human",
+            action="proof_of_human_sign_file",
+            decision="SEALED",
+            detail=f"Stamped file '{fname}' ({len(raw)} B) with Ed25519 seal #{record['id']}",
         )
-        return {"document": doc, "insights": db.get_insights(), "sovereignty": db.sovereignty_stats()}
+        return {"seal_record": record, "stats": db.dashboard_stats()}
 
-    @app.post("/api/documents/sample-pack")
-    async def load_sample_pack(_: None = Depends(require_unlocked)):
-        added = 0
-        for item in SAMPLE_DOCUMENTS:
-            raw = item["content"].encode("utf-8")
-            sha = hashlib.sha256(raw).hexdigest()
-            if db.document_exists_by_sha(sha):
-                continue
-            parsed = analyze_document(item["filename"], raw, custom_title=item["title"])
-            db.insert_document(**parsed)
-            added += 1
-        db.log_event(
-            actor="user:web",
-            action="sample_pack_load",
-            target=f"{added} sample document(s)",
-            decision="ALLOWED",
-            detail="Loaded Amara's demo lease, receipts, invoice & warranty locally",
-            outbound_bytes=0,
+    @app.post("/api/seals/verify-text")
+    async def verify_text(body: VerifyTextRequest, _: None = Depends(require_unlocked)):
+        verdict = crypto.verify_content(body.content.encode("utf-8"), body.seal)
+        db.log_audit(
+            actor="user:verifier",
+            action="verify_human_seal",
+            decision="VERIFIED" if verdict["verified"] else "TAMPER_ALERT",
+            detail=verdict["headline"],
         )
-        return {
-            "added": added,
-            "documents": db.list_documents(),
-            "insights": db.get_insights(),
-            "sovereignty": db.sovereignty_stats(),
-        }
+        return {"verdict": verdict, "stats": db.dashboard_stats()}
 
-    @app.post("/api/query")
-    async def query_vault(body: QueryRequest, _: None = Depends(require_unlocked)):
-        if not body.question.strip():
-            raise HTTPException(status_code=400, detail="Please enter a question.")
-        result = answer_question(db, settings, body.question)
-        result["sovereignty"] = db.sovereignty_stats()
-        return result
+    @app.get("/api/call-code")
+    async def get_call_code(_: None = Depends(require_unlocked)):
+        return crypto.get_live_call_code()
 
-    @app.get("/api/insights")
-    async def get_insights(_: None = Depends(require_unlocked)):
-        return {"insights": db.get_insights(), "sovereignty": db.sovereignty_stats()}
+    @app.post("/api/call-code/verify")
+    async def verify_call_code(body: CallCodeVerifyRequest, _: None = Depends(require_unlocked)):
+        res = crypto.verify_call_code(body.code)
+        db.log_audit(
+            actor="user:caller",
+            action="anti_deepfake_call_check",
+            decision="VERIFIED" if res["verified"] else "BLOCKED",
+            detail=res["headline"],
+        )
+        return {"verdict": res}
 
     @app.get("/api/audit")
     async def get_audit(limit: int = 40, _: None = Depends(require_unlocked)):
-        return {
-            "events": db.list_audit(limit=min(limit, 100)),
-            "mcp_mode": get_active_mcp_mode(db, settings),
-            "sovereignty": db.sovereignty_stats(),
-        }
-
-    @app.post("/api/mcp/settings")
-    async def update_mcp_mode(body: McpModeRequest, _: None = Depends(require_unlocked)):
-        mode = body.mcp_mode.strip().lower()
-        if mode not in VALID_MCP_MODES:
-            raise HTTPException(status_code=400, detail=f"Invalid MCP mode: {mode}")
-        db.set_state("mcp_mode", mode)
-        db.log_event(
-            actor="user:web",
-            action="mcp_policy_change",
-            target=f"mode={mode}",
-            decision="ALLOWED",
-            detail=f"Updated guarded local MCP policy to {mode}",
-            outbound_bytes=0,
-        )
-        return {"mcp_mode": mode, "sovereignty": db.sovereignty_stats()}
-
-    @app.post("/api/mcp/simulate")
-    async def simulate_mcp_call(body: McpSimulateRequest, _: None = Depends(require_unlocked)):
-        rpc_req = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": body.tool_name, "arguments": body.arguments},
-        }
-        rpc_res = handle_mcp_rpc(db, settings, rpc_req, agent_name=body.agent_name)
-        return {
-            "request": rpc_req,
-            "response": rpc_res,
-            "audit": db.list_audit(limit=12),
-            "sovereignty": db.sovereignty_stats(),
-        }
+        return {"events": db.list_audit(limit=min(limit, 100)), "stats": db.dashboard_stats()}
 
     @app.post("/mcp")
-    async def mcp_endpoint(
-        request: Request,
-        x_agent_name: str | None = Header(default="solohost-agent"),
-    ):
+    async def mcp_endpoint(request: Request, x_agent_name: str | None = Header(default="solohost-agent")):
         try:
             payload = await request.json()
         except Exception:
@@ -298,7 +465,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 status_code=400,
                 content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}},
             )
-        return handle_mcp_rpc(db, settings, payload, agent_name=x_agent_name or "solohost-agent")
+        return handle_mcp_rpc(
+            payload,
+            agent_name=x_agent_name or "solohost-agent",
+            evaluate_action=evaluate_agent_action,
+            scrub_fn=lambda t: scrub_secrets(t, enabled=get_live_policy()["auto_scrub_secrets"]),
+            verify_call_fn=crypto.verify_call_code,
+        )
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     return app

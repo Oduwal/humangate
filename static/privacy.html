@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Privacy Policy — VaultDesk</title>
+  <title>Privacy Policy — HumanGate</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -11,36 +11,33 @@
   <main class="privacy-card">
     <header class="privacy-head">
       <a href="/" class="brand-inline">
-        <img src="/static/logo.svg" alt="VaultDesk logo" width="28" height="28" />
-        <strong>VaultDesk</strong>
+        <img src="/static/logo.svg" alt="HumanGate logo" width="28" height="28" />
+        <strong>HumanGate</strong>
       </a>
-      <a href="/" class="btn btn-ghost">Back to Vault</a>
+      <a href="/" class="btn btn-ghost">Back to HumanGate</a>
     </header>
 
     <h1>Privacy Policy</h1>
     <p class="muted">Last updated: December 24, 2026</p>
 
     <section>
-      <h2>1. 100% Local-First Architecture</h2>
-      <p>VaultDesk is a self-hosted application designed to run inside your own isolated SoloHost container on Pi Desktop. All uploaded documents, receipts, extracted fields, search indexes, and audit logs are stored exclusively inside your local Docker volume (<code>/data/vaultdesk.db</code>).</p>
+      <h2>1. Your Signing Key Never Leaves Your Computer</h2>
+      <p>HumanGate runs entirely inside your own isolated SoloHost container on Pi Desktop. Your Ed25519 private signing key, anti-deepfake call secret, approval history, and signed seals are stored exclusively inside your local Docker volume (<code>/data</code>) and are never uploaded to any cloud server.</p>
     </section>
 
     <section>
-      <h2>2. Zero Outbound Telemetry or Cloud Uploads</h2>
-      <p>By default, VaultDesk makes <strong>zero outbound internet requests</strong>. Documents are never transmitted to VaultDesk authors, third-party cloud AI providers, analytics services, or ad networks. Even fonts, icons, and stylesheets are bundled locally inside the container.</p>
+      <h2>2. Zero Outbound Telemetry</h2>
+      <p>HumanGate makes zero external API calls, uses zero external fonts or tracking scripts, and sends zero analytics or document contents off your machine.</p>
     </section>
 
     <section>
-      <h2>3. Optional Local LLM &amp; Guarded MCP</h2>
-      <ul>
-        <li><strong>Optional Local LLM:</strong> If you explicitly configure a loopback or LAN local model endpoint (such as Ollama or Docker Model Runner) during installation, VaultDesk sends only relevant short excerpts to that local address. Public internet URLs are rejected.</li>
-        <li><strong>Guarded Local MCP:</strong> External local agents (such as OpenClaw or Hermes) can only query VaultDesk according to the mode you select (<code>off</code>, <code>summaries_only</code>, or <code>read_only_citations</code>). Full raw document export is permanently blocked and every call is recorded in your local audit log.</li>
-      </ul>
+      <h2>3. Secret &amp; PII Protection</h2>
+      <p>When HumanGate scrubs wallet seed phrases, private keys, API keys, or card numbers from AI agent prompts, only redacted text is kept in action logs so sensitive credentials are never exposed.</p>
     </section>
 
     <section>
-      <h2>4. Data Minimization &amp; Pi Username</h2>
-      <p>If provided by SoloHost, your Pi username is used solely as a local display label inside your own interface. It is never transmitted externally, shared, or used as an authentication credential. You can delete any document or remove the container volume at any time to permanently erase all local data.</p>
+      <h2>4. Pi Username Attribution</h2>
+      <p>If provided by SoloHost, your Pi username is used strictly as a local display label on Proof-of-Human seals you sign. It is never transmitted externally or used for access control. Removing the container volume permanently deletes all local data.</p>
     </section>
   </main>
 </body>

@@ -1,4 +1,4 @@
-name: Publish VaultDesk Docker Image to GHCR
+name: Publish HumanGate Docker Image to GHCR
 
 on:
   push:
@@ -34,7 +34,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/vaultdesk
+          images: ghcr.io/${{ github.repository_owner }}/humangate
           tags: |
             type=raw,value=0.1.0,enable={{is_default_branch}}
             type=semver,pattern={{version}}

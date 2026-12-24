@@ -1,41 +1,32 @@
-# VaultDesk
+# HumanGate
 
-**Private, 100% local AI Document & Receipt Vault + Guarded MCP Server for Pi Desktop SoloHost.**
-Built for **Pi Next Hackathon** (SoloHost Track).
+**The AI Agent Firewall, Phone Kill-Switch & Cryptographic Proof-of-Human Signer for Pi Desktop SoloHost.**
+Built for **Pi Next Hackathon** (SoloHost Track) — inspired by Y Combinator's *Agentic Commerce & Sub-Wallets* and *Proof of Humanity* Requests for Startups.
 
-Pioneers juggle apartment leases, client invoices, software receipts, and warranties—yet every cloud AI document app forces you to upload private records to remote servers and pay $20/month. **VaultDesk** runs entirely inside your own isolated **Pi Desktop SoloHost** container (0 bytes outbound by default) and is reachable anywhere on your phone through **Pi Browser via SoloHost Remote**.
+Autonomous AI agents like **OpenClaw** and **Hermes** can accidentally leak wallet seed phrases or burn your budget overnight—while AI voice clones and forged invoices make it impossible to tell what a real human actually approved. **HumanGate** runs 100% locally inside your isolated **Pi Desktop SoloHost** container with an **Ed25519 signing key that never leaves your computer**, and puts your live Approval Remote & Anti-Deepfake Call Code right on your phone via **Pi Browser (SoloHost Remote)**.
 
 ---
 
-## Key Features
+## Why a Normal LLM Cannot Do This
 
-- **100% Local Data Sovereignty (0 B Outbound):** Zero cloud API calls, zero external fonts/CDNs, zero telemetry. Everything—PDF/text parsing, structured extraction, SQLite FTS5 indexing, and audit logs—stays in your local SoloHost Docker volume (`/data/vaultdesk.db`).
-- **Instant Document & Receipt Extraction:** Upload PDF, TXT, Markdown, CSV, or JSON files (or click **Load Sample Pack** for a 1-click walkthrough). Automatically extracts vendor, totals, currency, category, and renewal/expiry deadlines.
-- **Plain-English Q&A with Clickable Citations:** Ask natural questions (e.g., *"When does my apartment lease auto-renew, and how much did I spend on software?"*) and click any citation to jump straight to the highlighted page and line.
-- **Guarded Local MCP Server (`/mcp`) for OpenClaw & Hermes:** Exposes a real JSON-RPC 2.0 MCP endpoint with 3 policy modes (`off`, `summaries_only`, `read_only_citations`), permanently blocks raw document export (`vault_export_raw_document`), and logs every single agent query live.
-- **Optional Local LLM Enhancement:** Works out of the box with zero external dependencies, or optionally connects to a local loopback/LAN OpenAI-compatible endpoint (Ollama / Docker Model Runner) configured in SoloHost's install form.
-- **Mobile-Ready for SoloHost Remote:** Responsive layout engineered for both Pi Desktop's embedded App Tab and mobile Pi Browser remote sessions, plus optional local PIN protection.
+1. **Live Secret & Seed-Phrase Scrubber:** Intercepts outbound AI agent prompts and redacts 12/24-word wallet seed phrases, hex private keys, API keys (`sk-...`, `ghp_...`, `AKIA...`), and payment cards *before* they leave your computer.
+2. **Spend-Cap Freeze & 1-Tap Phone Kill-Switch:** Enforces daily spend limits and single-action thresholds. Actions above your limit freeze mid-flight until you tap **Approve & Seal** (which stamps an Ed25519 Proof-of-Human receipt) or **Block**—plus a top-bar **Master Kill Switch** that freezes every agent instantly.
+3. **Real Ed25519 Proof-of-Human Signing & Tamper Detector:** Stamp any invoice, contract, message, or file with a cryptographic seal backed by your local SoloHost key. Change even **one single digit** (`150.00 PI` -> `1,500.00 PI`) and verification immediately triggers **RED: TAMPERED / ALTERED**.
+4. **Live 60-Second Anti-Deepfake Call Code:** Rotating spoken human handshake code (`WORD-123-456-WORD`) generated strictly on your Pi Desktop so anyone on a voice/video call can prove in 5 seconds they are speaking with the real human, not an AI voice clone.
+5. **Local JSON-RPC 2.0 MCP Server (`/mcp`):** Connects directly to OpenClaw, Hermes, or any SoloHost agent (`humangate_request_spend`, `humangate_scrub_prompt`, `humangate_check_call_code`).
 
 ---
 
 ## Architecture
 
 ```text
-[Pi Browser (Mobile via SoloHost Remote)]  <--->  [Pi Desktop SoloHost Container (127.0.0.1:18420 -> :8080)]
+[OpenClaw / Hermes on SoloHost] ──POST /mcp──► [HumanGate Firewall & Signer (127.0.0.1:18430 -> :8080)]
                                                          │
-                                    ┌────────────────────┼────────────────────┐
-                                    ▼                    ▼                    ▼
-                          FastAPI Web UI & API     Local Extractor      Guarded MCP (/mcp)
-                          (/, /privacy, /api/*)   (pypdf + SQLite FTS5) (OpenClaw / Hermes)
-                                    └────────────────────┼────────────────────┘
-                                                         ▼
-                                            Named Volume (/data/vaultdesk.db)
-                                              Verified: 0 B Outbound Egress
+        ┌────────────────────────────────────────────────┼────────────────────────────────────┐
+        ▼                                                ▼                                    ▼
+ Secret & Seed Scrubber                       Spend Cap + Freeze Queue               Ed25519 Signer & 60s Call Code
+ (Regex/PII Redaction)                  (Approve/Kill from Pi Browser Remote)        (Local Private Key in /data)
 ```
-
-### What Is Real vs. Optional
-- **100% Real & Working Out-of-the-Box:** PDF/text ingestion, local field extraction, SQLite FTS5 search, cited Q&A, spend/deadline dashboard, PIN auth, JSON-RPC 2.0 `/mcp` server with policy enforcement, live audit log, Privacy Policy (`/privacy`), and SoloHost `docker-compose.yml` + `config_options.yml` validated by Pi's official validator.
-- **Optional Operator Enhancement:** Local LLM generative synthesis via `LOCAL_LLM_URL` (falls back seamlessly to the deterministic local FTS5 engine when blank or offline).
 
 ---
 
@@ -43,12 +34,12 @@ Pioneers juggle apartment leases, client invoices, software receipts, and warran
 
 1. Open **Pi Desktop (v0.6.4+)** → **SoloHost**.
 2. Paste [solohost/docker-compose.yml](solohost/docker-compose.yml) and [solohost/config_options.yml](solohost/config_options.yml).
-3. Choose your Vault display name, optional Access PIN, and Guarded MCP mode in the SoloHost form and click **Install**.
-4. Open VaultDesk in Pi Desktop's App Tab—or open it from your phone via **Pi Browser (SoloHost Remote)**.
+3. Set your Daily Spend Cap, Approval Threshold, Secret Scrubbing, and optional PIN, then click **Install**.
+4. Open HumanGate in Pi Desktop or remotely on your phone via **Pi Browser (SoloHost Remote)**.
 
 ---
 
-## Run Locally (Development)
+## Run Locally
 
 ```bash
 cp .env.example .env
@@ -56,15 +47,11 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 127.0.0.1 --port 8080
 ```
 
-Open `http://127.0.0.1:8080` (and `/privacy` for the built-in Privacy Policy).
-
-Run the automated test suite:
+Run tests:
 
 ```bash
 pytest -v
 ```
-
----
 
 ## License
 

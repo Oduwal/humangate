@@ -1,21 +1,21 @@
 services:
   web:
-    image: ghcr.io/oduwal/vaultdesk:0.1.0
+    image: ghcr.io/oduwal/humangate:0.1.0
     restart: unless-stopped
     labels:
       pi.ui.primary: "true"
     ports:
-      - "127.0.0.1:18420:8080"
+      - "127.0.0.1:18430:8080"
     environment:
-      VAULT_TITLE: '${VAULT_TITLE}'
-      VAULT_PIN: '${VAULT_PIN}'
-      MCP_MODE: '${MCP_MODE}'
-      LOCAL_LLM_URL: '${LOCAL_LLM_URL}'
-      LOCAL_LLM_MODEL: '${LOCAL_LLM_MODEL}'
+      GATE_NAME: '${GATE_NAME}'
+      GATE_PIN: '${GATE_PIN}'
+      DAILY_SPEND_CAP: '${DAILY_SPEND_CAP}'
+      APPROVAL_THRESHOLD: '${APPROVAL_THRESHOLD}'
+      AUTO_SCRUB_SECRETS: '${AUTO_SCRUB_SECRETS}'
       PI_USERNAME: '${PI_USERNAME}'
       DATA_DIR: '${DATA_DIR}'
     volumes:
-      - vaultdesk_data:/data
+      - humangate_data:/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
       interval: 30s
@@ -24,4 +24,4 @@ services:
       start_period: 10s
 
 volumes:
-  vaultdesk_data:
+  humangate_data:
