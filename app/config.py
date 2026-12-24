@@ -31,6 +31,7 @@ class Settings:
     pi_username: str
     pi_sandbox: bool
     pi_validation_key: str
+    pi_network_api_key: str
     data_dir: Path
     session_secret: str
 
@@ -71,6 +72,7 @@ def load_settings() -> Settings:
         pi_username=(os.getenv("PI_USERNAME") or "").strip(),
         pi_sandbox=_parse_bool(os.getenv("PI_SANDBOX"), True),
         pi_validation_key=(os.getenv("PI_VALIDATION_KEY") or "").strip(),
+        pi_network_api_key=(os.getenv("PI_NETWORK_API_KEY") or "").strip(),
         data_dir=data_dir,
         session_secret=session_secret,
     )

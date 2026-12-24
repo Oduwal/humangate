@@ -1,0 +1,100 @@
+"""Server-side Pi Platform API v2 client and validation for User-to-App (U2A) Pi Payments."""
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+PI_PLATFORM_API_BASE = "https://api.minepi.com"
+CERTIFIED_SEAL_PRICE_PI = 0.5
+
+
+class PiPaymentError(Exception):
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class PiPlatformClient:
+    """Thin client for https://api.minepi.com/v2/payments/* using server-only PI_NETWORK_API_KEY."""
+
+    def __init__(self, api_key: str, base_url: str = PI_PLATFORM_API_BASE, transport: httpx.BaseTransport | None = None):
+        self._api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self._transport = transport
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._api_key)
+
+    def _headers(self) -> dict[str, str]:
+        if not self._api_key:
+            raise PiPaymentError(
+                "PI_NETWORK_API_KEY is not configured on the server. Set it in your server environment.",
+                status_code=503,
+            )
+        return {
+            "Authorization": f"Key {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def get_payment(self, payment_id: str) -> dict[str, Any]:
+        with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
+            resp = client.get(f"/v2/payments/{payment_id}", headers=self._headers())
+            if resp.status_code >= 400:
+                raise PiPaymentError(f"Pi Platform GET payment failed (HTTP {resp.status_code}).", status_code=502)
+            return resp.json()
+
+    def approve_payment(self, payment_id: str) -> dict[str, Any]:
+        with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
+            resp = client.post(f"/v2/payments/{payment_id}/approve", headers=self._headers())
+            if resp.status_code >= 400:
+                raise PiPaymentError(f"Pi Platform approve failed (HTTP {resp.status_code}).", status_code=502)
+            return resp.json()
+
+    def complete_payment(self, payment_id: str, txid: str) -> dict[str, Any]:
+        with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
+            resp = client.post(
+                f"/v2/payments/{payment_id}/complete",
+                headers=self._headers(),
+                json={"txid": txid},
+            )
+            if resp.status_code >= 400:
+                raise PiPaymentError(f"Pi Platform complete failed (HTTP {resp.status_code}).", status_code=502)
+            return resp.json()
+
+
+def validate_u2a_payment_against_order(
+    pi_payment: dict[str, Any],
+    order: dict[str, Any],
+    require_txid: str | None = None,
+) -> None:
+    """Validate Pi Platform payment payload against authoritative server-owned order state."""
+    direction = str(pi_payment.get("direction") or "user_to_app").lower()
+    if direction != "user_to_app":
+        raise PiPaymentError(f"Unexpected payment direction '{direction}'; expected user_to_app.", status_code=400)
+
+    try:
+        paid_amount = round(float(pi_payment.get("amount")), 6)
+    except (TypeError, ValueError):
+        raise PiPaymentError("Pi payment payload missing valid amount.", status_code=400)
+
+    expected_amount = round(float(order["expected_amount"]), 6)
+    if abs(paid_amount - expected_amount) > 1e-6:
+        raise PiPaymentError(
+            f"Amount mismatch: expected {expected_amount} PI, Pi Platform reported {paid_amount} PI.",
+            status_code=400,
+        )
+
+    meta = pi_payment.get("metadata") or {}
+    if str(meta.get("order_id") or "") != str(order["order_id"]):
+        raise PiPaymentError("Payment metadata order_id does not match server order.", status_code=400)
+    if str(meta.get("product_code") or "") != str(order["product_code"]):
+        raise PiPaymentError("Payment metadata product_code does not match server order.", status_code=400)
+
+    if require_txid is not None:
+        tx_obj = pi_payment.get("transaction") or {}
+        chain_txid = str(tx_obj.get("txid") or "").strip()
+        if chain_txid and chain_txid != require_txid.strip():
+            raise PiPaymentError("Submitted txid does not match Pi Platform transaction record.", status_code=400)

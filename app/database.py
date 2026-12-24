@@ -74,6 +74,24 @@ class GateDB:
                     amount_saved REAL NOT NULL DEFAULT 0,
                     secrets_blocked INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS pi_orders (
+                    order_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    product_code TEXT NOT NULL,
+                    direction TEXT NOT NULL DEFAULT 'user_to_app',
+                    expected_amount REAL NOT NULL,
+                    memo TEXT NOT NULL,
+                    reference_id INTEGER,
+                    draft_title TEXT NOT NULL DEFAULT '',
+                    draft_content TEXT NOT NULL DEFAULT '',
+                    pi_username TEXT NOT NULL DEFAULT '',
+                    payment_id TEXT UNIQUE,
+                    txid TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'created',
+                    fulfilled_resource_id INTEGER
+                );
                 """
             )
 
@@ -269,6 +287,93 @@ class GateDB:
                 d["seal"] = json.loads(d.pop("seal_json"))
                 out.append(d)
             return out
+
+    def create_pi_order(
+        self,
+        *,
+        order_id: str,
+        product_code: str,
+        expected_amount: float,
+        memo: str,
+        reference_id: int | None = None,
+        draft_title: str = "",
+        draft_content: str = "",
+        pi_username: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pi_orders(
+                    order_id, created_at, updated_at, product_code, direction,
+                    expected_amount, memo, reference_id, draft_title, draft_content,
+                    pi_username, status
+                ) VALUES (?, ?, ?, ?, 'user_to_app', ?, ?, ?, ?, ?, ?, 'created')
+                """,
+                (
+                    order_id,
+                    now,
+                    now,
+                    product_code,
+                    expected_amount,
+                    memo,
+                    reference_id,
+                    draft_title,
+                    draft_content,
+                    pi_username,
+                ),
+            )
+        return self.get_pi_order(order_id)  # type: ignore[return-value]
+
+    def get_pi_order(self, order_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pi_orders WHERE order_id = ?", (order_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_pi_order_by_payment_id(self, payment_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pi_orders WHERE payment_id = ?", (payment_id,)).fetchone()
+            return dict(row) if row else None
+
+    def bind_pi_payment(self, order_id: str, payment_id: str, status: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE pi_orders SET payment_id = ?, status = ?, updated_at = ? WHERE order_id = ?",
+                (payment_id, status, utc_now(), order_id),
+            )
+        return self.get_pi_order(order_id)
+
+    def mark_pi_order_fulfilled(
+        self,
+        order_id: str,
+        payment_id: str,
+        txid: str,
+        fulfilled_resource_id: int,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE pi_orders
+                SET payment_id = ?, txid = ?, status = 'fulfilled',
+                    fulfilled_resource_id = ?, updated_at = ?
+                WHERE order_id = ?
+                """,
+                (payment_id, txid, fulfilled_resource_id, utc_now(), order_id),
+            )
+        return self.get_pi_order(order_id)
+
+    def list_pi_orders(self, limit: int = 25) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT order_id, created_at, updated_at, product_code, direction,
+                       expected_amount, memo, reference_id, pi_username, payment_id,
+                       txid, status, fulfilled_resource_id
+                FROM pi_orders ORDER BY created_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def dashboard_stats(self) -> dict[str, Any]:
         with self._connect() as conn:

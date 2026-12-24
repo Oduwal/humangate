@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,12 @@ from .crypto_engine import CryptoEngine
 from .database import GateDB
 from .firewall import scrub_secrets
 from .mcp_server import handle_mcp_rpc
+from .pi_payments import (
+    CERTIFIED_SEAL_PRICE_PI,
+    PiPaymentError,
+    PiPlatformClient,
+    validate_u2a_payment_against_order,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -70,6 +77,26 @@ class CallCodeVerifyRequest(BaseModel):
     code: str
 
 
+class PiPaymentPrepareRequest(BaseModel):
+    product_code: str
+    title: str = ""
+    content: str = ""
+    action_id: int | None = None
+
+
+class PiPaymentApproveRequest(BaseModel):
+    payment_id: str
+
+
+class PiPaymentCompleteRequest(BaseModel):
+    payment_id: str
+    txid: str
+
+
+class PiIncompletePaymentRequest(BaseModel):
+    payment: dict[str, Any]
+
+
 def _make_session_token(settings: Settings) -> str:
     return hmac.new(
         settings.session_secret.encode("utf-8"),
@@ -78,10 +105,14 @@ def _make_session_token(settings: Settings) -> str:
     ).hexdigest()
 
 
-def create_app(settings_override: Settings | None = None) -> FastAPI:
+def create_app(
+    settings_override: Settings | None = None,
+    pi_client_override: PiPlatformClient | None = None,
+) -> FastAPI:
     settings = settings_override or load_settings()
     db = GateDB(settings.db_path)
     crypto = CryptoEngine(settings.key_path, settings.call_secret_path)
+    pi_client = pi_client_override or PiPlatformClient(settings.pi_network_api_key)
 
     app = FastAPI(title=settings.gate_name, version="0.1.0", docs_url="/api/docs", redoc_url=None)
 
@@ -108,8 +139,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "master_kill_switch": db.get_policy_value("master_kill_switch", "false").lower() == "true",
         }
 
-    def signer_label(pi_user_cookie: str | None = None) -> str:
-        active_pi = (pi_user_cookie or "").strip() or settings.pi_username
+    def signer_label(pi_user: str | None = None) -> str:
+        active_pi = (pi_user or "").strip() or settings.pi_username
         if active_pi:
             return f"@{active_pi.lstrip('@')} (Pi Verified)"
         return f"{settings.gate_name} Local Owner"
@@ -230,6 +261,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def get_state(
         humangate_session: str | None = Cookie(default=None),
         humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
     ):
         unlocked = True
         if settings.pin_enabled:
@@ -238,13 +270,16 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 and hmac.compare_digest(humangate_session, _make_session_token(settings))
             )
         pol = get_live_policy()
-        active_pi = (humangate_pi_user or "").strip() or settings.pi_username
+        auth_pi = (humangate_pi_user or "").strip() or (x_pi_username or "").strip().lstrip("@")
+        active_pi = auth_pi or settings.pi_username
         return {
             "gate_name": settings.gate_name,
             "pi_username": active_pi,
-            "pi_authenticated": bool((humangate_pi_user or "").strip()),
+            "pi_authenticated": bool(auth_pi),
             "pi_sandbox": settings.pi_sandbox,
-            "signer_label": signer_label(humangate_pi_user),
+            "pi_payments_key_configured": pi_client.configured,
+            "certified_seal_price_pi": CERTIFIED_SEAL_PRICE_PI,
+            "signer_label": signer_label(auth_pi),
             "key_fingerprint": crypto.key_fingerprint(),
             "public_key_b64": crypto.public_key_b64(),
             "pin_enabled": settings.pin_enabled,
@@ -278,6 +313,282 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "pi_authenticated": True,
             "signer_label": signer_label(clean_user),
         }
+
+    def _fulfill_pi_order(
+        order: dict[str, Any],
+        payment_id: str,
+        txid: str,
+        pi_user: str | None = None,
+    ) -> dict[str, Any]:
+        # Idempotent: already fulfilled -> return existing resource without double granting
+        if order["status"] == "fulfilled" and order.get("fulfilled_resource_id"):
+            existing_seal = db.get_seal(int(order["fulfilled_resource_id"]))
+            return {
+                "status": "fulfilled",
+                "already_fulfilled": True,
+                "order": order,
+                "seal_record": existing_seal,
+                "action": db.get_action(int(order["reference_id"])) if order.get("reference_id") else None,
+            }
+
+        active_user = (pi_user or "").strip() or order.get("pi_username") or settings.pi_username
+        label = signer_label(active_user)
+
+        if order["product_code"] == "certified_human_seal":
+            seal = crypto.sign_content(
+                kind="pi_certified_seal",
+                title=order["draft_title"] or "Pi-Certified Human Document",
+                content_bytes=order["draft_content"].encode("utf-8"),
+                signer_label=label,
+                metadata={
+                    "pi_payment_id": payment_id,
+                    "pi_txid": txid,
+                    "amount_pi": order["expected_amount"],
+                    "direction": "user_to_app",
+                },
+            )
+            saved_seal = db.save_seal(
+                kind="pi_certified_seal",
+                title=f"[Pi Certified] {order['draft_title'] or 'Signed Document'}",
+                content_text=order["draft_content"],
+                seal=seal,
+            )
+            updated_order = db.mark_pi_order_fulfilled(order["order_id"], payment_id, txid, saved_seal["id"])
+            db.log_audit(
+                actor=f"pi:@{active_user}" if active_user else "user:human",
+                action="pi_payment_seal_fulfilled",
+                decision="PAID_SEALED",
+                detail=f"Verified {order['expected_amount']} PI payment ({payment_id}) -> Seal #{saved_seal['id']}",
+            )
+            return {
+                "status": "fulfilled",
+                "already_fulfilled": False,
+                "order": updated_order,
+                "seal_record": saved_seal,
+            }
+
+        if order["product_code"] == "agent_spend_approval" and order.get("reference_id"):
+            act_id = int(order["reference_id"])
+            act = db.get_action(act_id)
+            if not act:
+                raise HTTPException(status_code=404, detail="Referenced agent action not found.")
+            approval_text = (
+                f"HumanGate Pi-Paid Approval Receipt #{act_id}\n"
+                f"Agent: {act['agent_name']}\n"
+                f"Action: {act['description']}\n"
+                f"Target: {act['target']}\n"
+                f"Amount: {act['amount']:,.2f} PI\n"
+                f"Pi Payment ID: {payment_id}\n"
+                f"Pi TxID: {txid}\n"
+                f"Approved By: {label}"
+            )
+            seal = crypto.sign_content(
+                kind="pi_agent_approval",
+                title=f"[Pi Paid] Approved {act['agent_name']} ({act['amount']:,.2f} PI)",
+                content_bytes=approval_text.encode("utf-8"),
+                signer_label=label,
+                metadata={
+                    "action_id": act_id,
+                    "pi_payment_id": payment_id,
+                    "pi_txid": txid,
+                    "amount_pi": order["expected_amount"],
+                },
+            )
+            saved_seal = db.save_seal(
+                kind="pi_agent_approval",
+                title=f"[Pi Paid] Approved {act['agent_name']} ({act['amount']:,.2f} PI)",
+                content_text=approval_text,
+                seal=seal,
+            )
+            updated_action = db.update_action_decision(
+                act_id,
+                status="HUMAN_APPROVED",
+                reason=f"Approved via verified {order['expected_amount']:,.2f} PI payment (tx {txid[:10]}...) & Ed25519 sealed.",
+                seal_id=saved_seal["id"],
+            )
+            updated_order = db.mark_pi_order_fulfilled(order["order_id"], payment_id, txid, saved_seal["id"])
+            db.log_audit(
+                actor=f"pi:@{active_user}" if active_user else "user:human",
+                action="pi_payment_approval_fulfilled",
+                decision="PAID_APPROVED",
+                detail=f"Verified {order['expected_amount']} PI payment ({payment_id}) -> Approved action #{act_id} & Seal #{saved_seal['id']}",
+            )
+            return {
+                "status": "fulfilled",
+                "already_fulfilled": False,
+                "order": updated_order,
+                "action": updated_action,
+                "seal_record": saved_seal,
+            }
+
+        raise HTTPException(status_code=400, detail="Unsupported order product_code.")
+
+    def _approve_pi_payment(payment_id: str) -> dict[str, Any]:
+        try:
+            pi_payment = pi_client.get_payment(payment_id)
+        except PiPaymentError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+        meta = pi_payment.get("metadata") or {}
+        order_id = str(meta.get("order_id") or "")
+        order = db.get_pi_order(order_id) or db.get_pi_order_by_payment_id(payment_id)
+        if not order:
+            raise HTTPException(status_code=404, detail="Unknown server order for this Pi payment.")
+
+        try:
+            validate_u2a_payment_against_order(pi_payment, order)
+        except PiPaymentError as exc:
+            db.log_audit("pi:payments", "pi_payment_approve", "BLOCKED", exc.message)
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+        if order["status"] in ("approved", "fulfilled"):
+            return {"status": order["status"], "payment_id": payment_id, "order_id": order["order_id"]}
+
+        # Persist payment_id before approving so retries are idempotent
+        db.bind_pi_payment(order["order_id"], payment_id, "approving")
+        try:
+            pi_status = pi_payment.get("status") or {}
+            if not pi_status.get("developer_approved"):
+                pi_client.approve_payment(payment_id)
+        except PiPaymentError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+        db.bind_pi_payment(order["order_id"], payment_id, "approved")
+        db.log_audit(
+            actor="pi:payments",
+            action="pi_payment_approve",
+            decision="APPROVED",
+            detail=f"Server-approved U2A payment {payment_id} ({order['expected_amount']} PI) for {order['product_code']}",
+        )
+        return {"status": "approved", "payment_id": payment_id, "order_id": order["order_id"]}
+
+    def _complete_pi_payment(payment_id: str, txid: str, pi_user: str | None = None) -> dict[str, Any]:
+        clean_txid = txid.strip()
+        if not clean_txid:
+            raise HTTPException(status_code=400, detail="txid is required.")
+
+        existing = db.get_pi_order_by_payment_id(payment_id)
+        if existing and existing["status"] == "fulfilled":
+            return _fulfill_pi_order(existing, payment_id, existing["txid"] or clean_txid, pi_user=pi_user)
+
+        try:
+            pi_payment = pi_client.get_payment(payment_id)
+        except PiPaymentError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+        meta = pi_payment.get("metadata") or {}
+        order_id = str(meta.get("order_id") or "")
+        order = existing or db.get_pi_order(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail="Unknown server order for this Pi payment.")
+
+        try:
+            validate_u2a_payment_against_order(pi_payment, order, require_txid=clean_txid)
+            pi_status = pi_payment.get("status") or {}
+            if not pi_status.get("developer_completed"):
+                pi_client.complete_payment(payment_id, clean_txid)
+        except PiPaymentError as exc:
+            db.log_audit("pi:payments", "pi_payment_complete", "BLOCKED", exc.message)
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+        return _fulfill_pi_order(order, payment_id, clean_txid, pi_user=pi_user)
+
+    @app.post("/api/pi/payments/prepare")
+    async def prepare_pi_payment(
+        body: PiPaymentPrepareRequest,
+        humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
+        _: None = Depends(require_unlocked),
+    ):
+        active_user = (humangate_pi_user or "").strip() or (x_pi_username or "").strip().lstrip("@")
+        order_id = f"hg_{secrets.token_hex(8)}"
+
+        if body.product_code == "certified_human_seal":
+            if not body.content.strip():
+                raise HTTPException(status_code=400, detail="Document content is required to certify a seal.")
+            title = body.title.strip() or "Signed Human Document"
+            order = db.create_pi_order(
+                order_id=order_id,
+                product_code="certified_human_seal",
+                expected_amount=CERTIFIED_SEAL_PRICE_PI,
+                memo=f"HumanGate Certified Seal: {title[:40]}",
+                draft_title=title,
+                draft_content=body.content,
+                pi_username=active_user,
+            )
+        elif body.product_code == "agent_spend_approval":
+            if not body.action_id:
+                raise HTTPException(status_code=400, detail="action_id is required.")
+            act = db.get_action(body.action_id)
+            if not act:
+                raise HTTPException(status_code=404, detail="Frozen agent action not found.")
+            if act["status"] != "PENDING_HUMAN_APPROVAL":
+                raise HTTPException(status_code=400, detail="Action is no longer pending approval.")
+            amount_pi = round(float(act["amount"]), 6)
+            if amount_pi <= 0:
+                raise HTTPException(status_code=400, detail="Action amount must be greater than 0 PI.")
+            order = db.create_pi_order(
+                order_id=order_id,
+                product_code="agent_spend_approval",
+                expected_amount=amount_pi,
+                memo=f"HumanGate Approve {act['agent_name']} #{act['id']}",
+                reference_id=act["id"],
+                pi_username=active_user,
+            )
+        else:
+            raise HTTPException(status_code=400, detail="Unknown product_code.")
+
+        return {
+            "order_id": order["order_id"],
+            "product_code": order["product_code"],
+            "amount": order["expected_amount"],
+            "memo": order["memo"],
+            "metadata": {
+                "order_id": order["order_id"],
+                "product_code": order["product_code"],
+            },
+        }
+
+    @app.post("/api/pi/payments/approve")
+    async def api_approve_pi_payment(body: PiPaymentApproveRequest, _: None = Depends(require_unlocked)):
+        return _approve_pi_payment(body.payment_id.strip())
+
+    @app.post("/api/pi/payments/complete")
+    async def api_complete_pi_payment(
+        body: PiPaymentCompleteRequest,
+        humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
+        _: None = Depends(require_unlocked),
+    ):
+        active_user = (humangate_pi_user or "").strip() or (x_pi_username or "").strip().lstrip("@")
+        return _complete_pi_payment(body.payment_id.strip(), body.txid.strip(), pi_user=active_user)
+
+    @app.post("/api/pi/payments/incomplete")
+    async def api_incomplete_pi_payment(
+        body: PiIncompletePaymentRequest,
+        humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
+    ):
+        payment = body.payment or {}
+        payment_id = str(payment.get("identifier") or "").strip()
+        if not payment_id:
+            raise HTTPException(status_code=400, detail="Incomplete payment missing identifier.")
+        status_obj = payment.get("status") or {}
+        tx_obj = payment.get("transaction") or {}
+        txid = str(tx_obj.get("txid") or "").strip()
+        active_user = (humangate_pi_user or "").strip() or (x_pi_username or "").strip().lstrip("@")
+
+        if status_obj.get("cancelled") or status_obj.get("user_cancelled"):
+            return {"handled": True, "status": "cancelled", "payment_id": payment_id}
+        if not status_obj.get("developer_approved"):
+            return {"handled": True, **_approve_pi_payment(payment_id)}
+        if txid and not status_obj.get("developer_completed"):
+            return {"handled": True, **_complete_pi_payment(payment_id, txid, pi_user=active_user)}
+        return {"handled": True, "status": "checked", "payment_id": payment_id}
+
+    @app.get("/api/pi/payments")
+    async def list_pi_payments(_: None = Depends(require_unlocked)):
+        return {"payments": db.list_pi_orders(limit=25), "key_configured": pi_client.configured}
 
     @app.post("/api/auth/unlock")
     async def unlock(body: PinRequest, response: Response):
@@ -357,6 +668,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def approve_action(
         action_id: int,
         humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
         _: None = Depends(require_unlocked),
     ):
         act = db.get_action(action_id)
@@ -365,7 +677,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         if act["status"] != "PENDING_HUMAN_APPROVAL":
             return {"action": act, "stats": db.dashboard_stats()}
 
-        label = signer_label(humangate_pi_user)
+        label = signer_label((humangate_pi_user or "").strip() or (x_pi_username or "").strip())
         approval_text = (
             f"HumanGate Approval Receipt #{action_id}\n"
             f"Agent: {act['agent_name']}\n"
@@ -430,6 +742,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def sign_text(
         body: SealTextRequest,
         humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
         _: None = Depends(require_unlocked),
     ):
         if not body.content.strip():
@@ -438,7 +751,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             kind=body.kind,
             title=body.title.strip() or "Signed Human Document",
             content_bytes=body.content.encode("utf-8"),
-            signer_label=signer_label(humangate_pi_user),
+            signer_label=signer_label((humangate_pi_user or "").strip() or (x_pi_username or "").strip()),
         )
         record = db.save_seal(
             kind=body.kind,
@@ -459,6 +772,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         file: UploadFile = File(...),
         title: str = Form(default=""),
         humangate_pi_user: str | None = Cookie(default=None),
+        x_pi_username: str | None = Header(default=None),
         _: None = Depends(require_unlocked),
     ):
         raw = await file.read()
@@ -472,7 +786,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             kind="file",
             title=label,
             content_bytes=raw,
-            signer_label=signer_label(humangate_pi_user),
+            signer_label=signer_label((humangate_pi_user or "").strip() or (x_pi_username or "").strip()),
             metadata={"filename": fname, "bytes": len(raw)},
         )
         preview_txt = raw[:400].decode("utf-8", errors="replace")

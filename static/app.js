@@ -31,7 +31,10 @@ function money(n) {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, { credentials: "same-origin", ...options });
+  const headers = { ...(options.headers || {}) };
+  const storedPi = sessionStorage.getItem("humangate_pi_user") || state.piUsername;
+  if (storedPi) headers["X-Pi-Username"] = storedPi;
+  const res = await fetch(path, { credentials: "same-origin", ...options, headers });
   if (res.status === 401 && path !== "/api/auth/unlock") {
     $("pin-overlay").classList.remove("hidden");
     throw new Error("Locked");
@@ -109,7 +112,8 @@ function renderActions(actions) {
           ${
             pending
               ? `<div class="action-btns">
-                   <button class="btn btn-approve btn-sm act-approve" data-id="${a.id}" type="button">Approve &amp; Stamp Human Seal</button>
+                   <button class="btn btn-approve btn-sm act-pi-pay" data-id="${a.id}" type="button">Approve &amp; Pay ${money(a.amount)} (Pi)</button>
+                   <button class="btn btn-secondary btn-sm act-approve" data-id="${a.id}" type="button">Local Approve &amp; Seal</button>
                    <button class="btn btn-danger btn-sm act-block" data-id="${a.id}" type="button">Block &amp; Save ${money(a.amount)}</button>
                  </div>`
               : a.seal_id
@@ -119,6 +123,10 @@ function renderActions(actions) {
         </article>`;
     })
     .join("");
+
+  el.querySelectorAll(".act-pi-pay").forEach((btn) => {
+    btn.addEventListener("click", () => startPiPayment({ product_code: "agent_spend_approval", action_id: Number(btn.dataset.id) }));
+  });
 
   el.querySelectorAll(".act-approve").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -250,6 +258,87 @@ function switchView(name) {
   document.querySelectorAll(".nav-item, .mobile-nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
+}
+
+async function handleIncompletePiPayment(payment) {
+  try {
+    await api("/api/pi/payments/incomplete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment }),
+    });
+    await refreshAll();
+  } catch (err) {
+    console.warn("Incomplete payment recovery note:", err?.message || err);
+  }
+}
+
+async function ensurePiAuthenticated() {
+  if (typeof window.Pi === "undefined") {
+    throw new Error("Open HumanGate inside Pi Sandbox or Pi Browser to use Pi Payments.");
+  }
+  window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
+  if (state.piUsername) return state.piUsername;
+  const auth = await window.Pi.authenticate(["username", "payments"], handleIncompletePiPayment);
+  const username = auth?.user?.username || "";
+  if (!username) throw new Error("Pi Sign-In did not return a username.");
+  const saved = await api("/api/pi/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username,
+      uid: auth?.user?.uid || "",
+      access_token: auth?.accessToken || "",
+    }),
+  });
+  state.piUsername = saved.pi_username;
+  sessionStorage.setItem("humangate_pi_user", saved.pi_username);
+  $("pi-signin-btn").textContent = `Pi: @${saved.pi_username}`;
+  $("host-sub").textContent = `@${saved.pi_username} · Pi Verified`;
+  return saved.pi_username;
+}
+
+async function startPiPayment(prepareBody) {
+  try {
+    await ensurePiAuthenticated();
+    const order = await api("/api/pi/payments/prepare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prepareBody),
+    });
+    window.Pi.createPayment(
+      {
+        amount: order.amount,
+        memo: order.memo,
+        metadata: order.metadata,
+      },
+      {
+        onReadyForServerApproval: async (paymentId) => {
+          await api("/api/pi/payments/approve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ payment_id: paymentId }),
+          });
+        },
+        onReadyForServerCompletion: async (paymentId, txid) => {
+          const done = await api("/api/pi/payments/complete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ payment_id: paymentId, txid }),
+          });
+          if (done.seal_record) {
+            loadIntoVerifier(done.seal_record);
+          }
+          showToast(`Pi Payment verified on-chain! Issued Seal #${done.seal_record?.id || ""}`);
+          await refreshAll();
+        },
+        onCancel: () => showToast("Pi Payment cancelled."),
+        onError: (err) => showToast(err?.message || "Pi Payment failed."),
+      }
+    );
+  } catch (err) {
+    showToast(err?.message || "Pi Payment requires Pi Sandbox or Pi Browser.");
+  }
 }
 
 async function init() {
@@ -468,34 +557,21 @@ async function init() {
 
   // Pi Sign-In (Pi Browser / Pi Sandbox via official Pi SDK)
   $("pi-signin-btn").addEventListener("click", async () => {
-    if (typeof window.Pi === "undefined") {
-      showToast("Open HumanGate inside Pi Sandbox or Pi Browser to sign in with Pi.");
-      return;
-    }
     try {
-      window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
-      const auth = await window.Pi.authenticate(["username", "payments"], (payment) => {
-        console.info("Incomplete Pi payment found:", payment);
-      });
-      const username = auth?.user?.username || "";
-      if (!username) throw new Error("Pi Sign-In did not return a username.");
-      const saved = await api("/api/pi/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username,
-          uid: auth?.user?.uid || "",
-          access_token: auth?.accessToken || "",
-        }),
-      });
-      state.piUsername = saved.pi_username;
-      $("pi-signin-btn").textContent = `Pi: @${saved.pi_username}`;
-      $("host-sub").textContent = `@${saved.pi_username} · Pi Verified`;
-      showToast(`Signed in as @${saved.pi_username}! All seals now use your Pi identity.`);
+      const username = await ensurePiAuthenticated();
+      showToast(`Signed in as @${username}! All seals now use your Pi identity.`);
       await refreshAll();
     } catch (err) {
       showToast(err?.message || "Pi Sign-In requires Pi Sandbox or Pi Browser.");
     }
+  });
+
+  $("pi-pay-seal-btn").addEventListener("click", () => {
+    startPiPayment({
+      product_code: "certified_human_seal",
+      title: $("seal-title").value,
+      content: $("seal-content").value,
+    });
   });
 
   // Boot

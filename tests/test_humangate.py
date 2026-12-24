@@ -3,13 +3,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.pi_payments import PiPlatformClient
 
 
-def _make_client(tmp_path: Path, pin: str = "", cap: float = 25.0, threshold: float = 5.0) -> TestClient:
+def _make_client(
+    tmp_path: Path,
+    pin: str = "",
+    cap: float = 25.0,
+    threshold: float = 5.0,
+    pi_client: PiPlatformClient | None = None,
+) -> TestClient:
     settings = Settings(
         gate_name="HumanGate Test",
         gate_pin=pin,
@@ -19,10 +27,11 @@ def _make_client(tmp_path: Path, pin: str = "", cap: float = 25.0, threshold: fl
         pi_username="amara_pioneer",
         pi_sandbox=True,
         pi_validation_key="test-validation-key",
+        pi_network_api_key="",
         data_dir=tmp_path,
         session_secret="test-secret",
     )
-    return TestClient(create_app(settings_override=settings))
+    return TestClient(create_app(settings_override=settings, pi_client_override=pi_client))
 
 
 def test_health_privacy_and_zero_cdn(tmp_path: Path):
@@ -151,3 +160,109 @@ def test_live_anti_deepfake_call_code_and_mcp_and_pin(tmp_path: Path):
     )
     assert mcp.status_code == 200
     assert mcp.json()["result"]["data"]["status"] == "PENDING_HUMAN_APPROVAL"
+
+
+def test_u2a_pi_payments_validation_idempotency_and_incomplete_recovery(tmp_path: Path):
+    calls: list[tuple[str, str]] = []
+    payment_store: dict[str, dict] = {}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        parts = request.url.path.strip("/").split("/")
+        pid = parts[2]
+        if request.method == "GET":
+            return httpx.Response(200, json=payment_store[pid])
+        if request.method == "POST" and parts[-1] == "approve":
+            payment_store[pid]["status"]["developer_approved"] = True
+            return httpx.Response(200, json=payment_store[pid])
+        if request.method == "POST" and parts[-1] == "complete":
+            payment_store[pid]["status"]["developer_completed"] = True
+            return httpx.Response(200, json=payment_store[pid])
+        return httpx.Response(404)
+
+    mock_pi = PiPlatformClient(
+        api_key="mock-server-key-never-leaked",
+        transport=httpx.MockTransport(mock_handler),
+    )
+    client = _make_client(tmp_path, pi_client=mock_pi)
+
+    # API key must NEVER appear in /api/state
+    st = client.get("/api/state").json()
+    assert st["pi_payments_key_configured"] is True
+    assert "mock-server-key" not in str(st)
+
+    # 1. Prepare certified seal order (authoritative 0.5 PI)
+    prep = client.post(
+        "/api/pi/payments/prepare",
+        headers={"X-Pi-Username": "oduwal"},
+        json={"product_code": "certified_human_seal", "title": "Lease #1", "content": "Lease text 150.00 PI"},
+    )
+    assert prep.status_code == 200
+    order = prep.json()
+    assert order["amount"] == 0.5
+
+    # Reject tampered amount from Pi Platform
+    payment_store["pay_bad"] = {
+        "identifier": "pay_bad",
+        "direction": "user_to_app",
+        "amount": 0.01,
+        "metadata": order["metadata"],
+        "status": {"developer_approved": False, "developer_completed": False},
+    }
+    bad_app = client.post("/api/pi/payments/approve", json={"payment_id": "pay_bad"})
+    assert bad_app.status_code == 400
+
+    # Valid U2A approve -> complete -> idempotent second complete
+    payment_store["pay_ok_1"] = {
+        "identifier": "pay_ok_1",
+        "direction": "user_to_app",
+        "amount": 0.5,
+        "metadata": order["metadata"],
+        "status": {"developer_approved": False, "developer_completed": False},
+        "transaction": {"txid": "tx_testnet_abc123"},
+    }
+    ok_app = client.post("/api/pi/payments/approve", json={"payment_id": "pay_ok_1"})
+    assert ok_app.status_code == 200
+    assert ok_app.json()["status"] == "approved"
+
+    ok_done = client.post(
+        "/api/pi/payments/complete",
+        headers={"X-Pi-Username": "oduwal"},
+        json={"payment_id": "pay_ok_1", "txid": "tx_testnet_abc123"},
+    )
+    assert ok_done.status_code == 200
+    assert ok_done.json()["already_fulfilled"] is False
+    seal_id = ok_done.json()["seal_record"]["id"]
+    assert ok_done.json()["seal_record"]["seal"]["metadata"]["pi_txid"] == "tx_testnet_abc123"
+
+    # Second call must be idempotent (no duplicate seal created)
+    ok_done_again = client.post(
+        "/api/pi/payments/complete",
+        json={"payment_id": "pay_ok_1", "txid": "tx_testnet_abc123"},
+    )
+    assert ok_done_again.status_code == 200
+    assert ok_done_again.json()["already_fulfilled"] is True
+    assert ok_done_again.json()["seal_record"]["id"] == seal_id
+
+    # 2. Incomplete payment recovery on a frozen agent action
+    frozen = client.post(
+        "/api/firewall/evaluate",
+        json={"agent_name": "Hermes", "description": "Compute topup", "amount": 12.0},
+    ).json()["action"]
+    prep2 = client.post(
+        "/api/pi/payments/prepare",
+        json={"product_code": "agent_spend_approval", "action_id": frozen["id"]},
+    ).json()
+    assert prep2["amount"] == 12.0
+    payment_store["pay_inc_2"] = {
+        "identifier": "pay_inc_2",
+        "direction": "user_to_app",
+        "amount": 12.0,
+        "metadata": prep2["metadata"],
+        "status": {"developer_approved": True, "developer_completed": False},
+        "transaction": {"txid": "tx_testnet_def456"},
+    }
+    rec = client.post("/api/pi/payments/incomplete", json={"payment": payment_store["pay_inc_2"]})
+    assert rec.status_code == 200
+    assert rec.json()["status"] == "fulfilled"
+    assert rec.json()["action"]["status"] == "HUMAN_APPROVED"
