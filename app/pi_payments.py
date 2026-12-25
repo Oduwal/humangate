@@ -20,7 +20,10 @@ class PiPlatformClient:
     """Thin client for https://api.minepi.com/v2/* using server-only PI_NETWORK_API_KEY and user access tokens."""
 
     def __init__(self, api_key: str, base_url: str = PI_PLATFORM_API_BASE, transport: httpx.BaseTransport | None = None):
-        self._api_key = api_key.strip()
+        cleaned = api_key.strip().strip('"').strip("'")
+        if cleaned.lower().startswith("key "):
+            cleaned = cleaned[4:].strip()
+        self._api_key = cleaned
         self.base_url = base_url.rstrip("/")
         self._transport = transport
 
@@ -61,18 +64,25 @@ class PiPlatformClient:
             raise PiPaymentError("Pi /v2/me response missing uid or username.", status_code=401)
         return {"uid": uid, "username": username}
 
+    def _log_pi_error(self, op: str, payment_id: str, resp: httpx.Response) -> str:
+        snippet = (resp.text or "").strip().replace("\n", " ")[:300]
+        print(f"[PI_PLATFORM_ERROR] op={op} payment={payment_id} http={resp.status_code} body={snippet}", flush=True)
+        return snippet
+
     def get_payment(self, payment_id: str) -> dict[str, Any]:
         with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
             resp = client.get(f"/v2/payments/{payment_id}", headers=self._headers())
             if resp.status_code >= 400:
-                raise PiPaymentError(f"Pi Platform GET payment failed (HTTP {resp.status_code}).", status_code=502)
+                snippet = self._log_pi_error("GET", payment_id, resp)
+                raise PiPaymentError(f"Pi Platform GET payment failed (HTTP {resp.status_code}): {snippet[:140]}", status_code=502)
             return resp.json()
 
     def approve_payment(self, payment_id: str) -> dict[str, Any]:
         with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
             resp = client.post(f"/v2/payments/{payment_id}/approve", headers=self._headers())
             if resp.status_code >= 400:
-                raise PiPaymentError(f"Pi Platform approve failed (HTTP {resp.status_code}).", status_code=502)
+                snippet = self._log_pi_error("APPROVE", payment_id, resp)
+                raise PiPaymentError(f"Pi Platform approve failed (HTTP {resp.status_code}): {snippet[:140]}", status_code=502)
             return resp.json()
 
     def complete_payment(self, payment_id: str, txid: str) -> dict[str, Any]:
@@ -83,7 +93,8 @@ class PiPlatformClient:
                 json={"txid": txid},
             )
             if resp.status_code >= 400:
-                raise PiPaymentError(f"Pi Platform complete failed (HTTP {resp.status_code}).", status_code=502)
+                snippet = self._log_pi_error("COMPLETE", payment_id, resp)
+                raise PiPaymentError(f"Pi Platform complete failed (HTTP {resp.status_code}): {snippet[:140]}", status_code=502)
             return resp.json()
 
 

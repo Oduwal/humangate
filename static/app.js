@@ -369,23 +369,33 @@ async function startPiPayment(prepareBody) {
       },
       {
         onReadyForServerApproval: async (paymentId) => {
-          await api("/api/pi/payments/approve", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ payment_id: paymentId }),
-          });
+          try {
+            await api("/api/pi/payments/approve", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ payment_id: paymentId }),
+            });
+          } catch (err) {
+            showToast(err?.message || "Server approval failed.");
+            throw err;
+          }
         },
         onReadyForServerCompletion: async (paymentId, txid) => {
-          const done = await api("/api/pi/payments/complete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ payment_id: paymentId, txid }),
-          });
-          if (done.seal_record) {
-            loadIntoVerifier(done.seal_record);
+          try {
+            const done = await api("/api/pi/payments/complete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ payment_id: paymentId, txid }),
+            });
+            if (done.seal_record) {
+              loadIntoVerifier(done.seal_record);
+            }
+            showToast(`Pi Payment verified on-chain! Issued Seal #${done.seal_record?.id || ""}`);
+            await refreshAll();
+          } catch (err) {
+            showToast(err?.message || "Server completion failed.");
+            throw err;
           }
-          showToast(`Pi Payment verified on-chain! Issued Seal #${done.seal_record?.id || ""}`);
-          await refreshAll();
         },
         onCancel: () => showToast("Pi Payment cancelled."),
         onError: (err) => showToast(err?.message || "Pi Payment failed."),
