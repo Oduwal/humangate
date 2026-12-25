@@ -1,7 +1,9 @@
 """SQLite persistence with per-owner multi-tenant isolation, atomic payment locks, WAL mode, and clean connection closing."""
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -85,6 +87,7 @@ class GateDB:
                 CREATE TABLE IF NOT EXISTS seals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     owner_id TEXT NOT NULL DEFAULT 'local_owner',
+                    public_id TEXT UNIQUE,
                     created_at TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     title TEXT NOT NULL,
@@ -92,6 +95,14 @@ class GateDB:
                     content_text TEXT NOT NULL,
                     content_sha256 TEXT NOT NULL,
                     seal_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS mcp_tokens (
+                    owner_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    token_prefix TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS audit_log (
@@ -131,6 +142,15 @@ class GateDB:
             for tbl in ("agent_actions", "seals", "audit_log", "pi_orders"):
                 self._ensure_column(conn, tbl, "owner_id", "TEXT NOT NULL DEFAULT 'local_owner'")
             self._ensure_column(conn, "pi_orders", "pi_uid", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "seals", "public_id", "TEXT")
+            # Backfill public_id on any legacy seals
+            missing = conn.execute("SELECT id FROM seals WHERE public_id IS NULL OR public_id = ''").fetchall()
+            for row in missing:
+                conn.execute(
+                    "UPDATE seals SET public_id = ? WHERE id = ?",
+                    (f"hg_{secrets.token_hex(8)}", row["id"]),
+                )
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_seals_public_id ON seals(public_id)")
 
     def get_policy_value(self, owner_id: str, key: str, default: str) -> str:
         with self._session() as conn:
@@ -308,15 +328,17 @@ class GateDB:
         seal: dict[str, Any],
     ) -> dict[str, Any]:
         now = utc_now()
+        public_id = f"hg_{secrets.token_hex(8)}"
         preview = content_text.strip().replace("\n", " ")[:160]
         with self._session() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO seals(owner_id, created_at, kind, title, content_preview, content_text, content_sha256, seal_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO seals(owner_id, public_id, created_at, kind, title, content_preview, content_text, content_sha256, seal_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_id,
+                    public_id,
                     now,
                     kind,
                     title,
@@ -328,6 +350,71 @@ class GateDB:
             )
             sid = int(cur.lastrowid)
         return self.get_seal(sid, owner_id=owner_id)  # type: ignore[return-value]
+
+    def get_seal_by_public_id(self, public_id: str) -> dict[str, Any] | None:
+        clean = public_id.strip()
+        if not clean:
+            return None
+        with self._session() as conn:
+            row = conn.execute(
+                """
+                SELECT public_id, created_at, kind, title, content_sha256, seal_json
+                FROM seals WHERE public_id = ?
+                """,
+                (clean,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["seal"] = json.loads(d.pop("seal_json"))
+            return d
+
+    def rotate_mcp_token(self, owner_id: str) -> dict[str, Any]:
+        raw_token = f"hgmcp_{secrets.token_hex(20)}"
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        prefix = f"{raw_token[:12]}...{raw_token[-4:]}"
+        now = utc_now()
+        with self._session(immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO mcp_tokens(owner_id, token_hash, token_prefix, created_at, last_used_at)
+                VALUES (?, ?, ?, ?, '')
+                ON CONFLICT(owner_id) DO UPDATE SET
+                    token_hash = excluded.token_hash,
+                    token_prefix = excluded.token_prefix,
+                    created_at = excluded.created_at,
+                    last_used_at = ''
+                """,
+                (owner_id, token_hash, prefix, now),
+            )
+        return {"token": raw_token, "token_prefix": prefix, "created_at": now}
+
+    def get_mcp_token_meta(self, owner_id: str) -> dict[str, Any] | None:
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT token_prefix, created_at, last_used_at FROM mcp_tokens WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def resolve_mcp_token(self, raw_token: str) -> str | None:
+        clean = raw_token.strip()
+        if not clean.startswith("hgmcp_"):
+            return None
+        token_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT owner_id FROM mcp_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            oid = str(row["owner_id"])
+            conn.execute(
+                "UPDATE mcp_tokens SET last_used_at = ? WHERE owner_id = ?",
+                (utc_now(), oid),
+            )
+            return oid
 
     def get_seal(self, seal_id: int, owner_id: str | None = None) -> dict[str, Any] | None:
         with self._session() as conn:

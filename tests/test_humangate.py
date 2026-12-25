@@ -379,3 +379,135 @@ def test_u2a_pi_payments_validation_concurrency_and_incomplete_recovery(tmp_path
     assert rec.status_code == 200
     assert rec.json()["status"] == "fulfilled"
     assert rec.json()["action"]["status"] == "HUMAN_APPROVED"
+
+
+def test_phase2_binary_file_verify_and_public_certificate_page(tmp_path: Path):
+    client = _make_client(tmp_path, pin="7777")
+    assert client.post("/api/auth/unlock", json={"pin": "7777"}).status_code == 200
+
+    # 1. Stamp a raw binary file (PDF-like bytes)
+    raw_pdf = b"%PDF-1.4\n\x00\x01HumanGate Signed Contract - 150.00 PI\xff\xfe"
+    signed = client.post(
+        "/api/seals/sign-file",
+        files={"file": ("contract.pdf", raw_pdf, "application/pdf")},
+        data={"title": "Signed Contract PDF"},
+    )
+    assert signed.status_code == 200
+    rec = signed.json()["seal_record"]
+    pub_id = rec["public_id"]
+    assert pub_id.startswith("hg_")
+    import json as _json
+    seal_str = _json.dumps(rec["seal"])
+
+    # 2. Verify exact binary file -> VERIFIED_HUMAN
+    v_ok = client.post(
+        "/api/seals/verify-file",
+        files={"file": ("contract.pdf", raw_pdf, "application/pdf")},
+        data={"seal_json": seal_str},
+    )
+    assert v_ok.status_code == 200
+    assert v_ok.json()["verdict"]["verified"] is True
+    assert v_ok.json()["verdict"]["status"] == "VERIFIED_HUMAN"
+
+    # 3. Flip 1 byte -> TAMPERED_CONTENT
+    tampered_pdf = raw_pdf.replace(b"150.00 PI", b"950.00 PI")
+    v_bad = client.post(
+        "/api/seals/verify-file",
+        files={"file": ("contract.pdf", tampered_pdf, "application/pdf")},
+        data={"seal_json": seal_str},
+    )
+    assert v_bad.status_code == 200
+    assert v_bad.json()["verdict"]["verified"] is False
+    assert v_bad.json()["verdict"]["status"] == "TAMPERED_CONTENT"
+
+    # 4. Unauthenticated stranger opens /verify/{public_id} (even with PIN enabled on the vault!)
+    stranger = _make_client(tmp_path, pin="7777")
+    page = stranger.get(f"/verify/{pub_id}")
+    assert page.status_code == 200
+    assert "HumanGate Certificate Verifier" in page.text
+
+    pub_meta = stranger.get(f"/api/public/seals/{pub_id}")
+    assert pub_meta.status_code == 200
+    pm = pub_meta.json()
+    assert pm["signature_valid"] is True
+    assert pm["title"] == "Signed Contract PDF"
+    assert "content_text" not in pm
+    assert "owner_id" not in pm
+
+    # Public zero-trust file check matches exact copy & rejects tampered copy
+    pv_ok = stranger.post(
+        f"/api/public/seals/{pub_id}/verify-file",
+        files={"file": ("contract.pdf", raw_pdf, "application/pdf")},
+    )
+    assert pv_ok.status_code == 200
+    assert pv_ok.json()["verdict"]["verified"] is True
+
+    pv_bad = stranger.post(
+        f"/api/public/seals/{pub_id}/verify-file",
+        files={"file": ("contract.pdf", tampered_pdf, "application/pdf")},
+    )
+    assert pv_bad.status_code == 200
+    assert pv_bad.json()["verdict"]["verified"] is False
+
+
+def test_phase2_per_user_private_mcp_agent_key_isolation_and_rotation(tmp_path: Path):
+    mock_pi = _mock_pi_me(
+        {
+            "tok_alice": {"uid": "uid_alice", "username": "alice_pi"},
+            "tok_bob": {"uid": "uid_bob", "username": "bob_pi"},
+        }
+    )
+    alice = _make_client(tmp_path, pi_username="", pi_client=mock_pi)
+    bob = _make_client(tmp_path, pi_username="", pi_client=mock_pi)
+    external_agent = _make_client(tmp_path, pi_username="", pi_client=mock_pi)
+
+    assert alice.post("/api/pi/session", json={"access_token": "tok_alice"}).status_code == 200
+    assert bob.post("/api/pi/session", json={"access_token": "tok_bob"}).status_code == 200
+
+    # Alice generates her private MCP key and turns ON her Kill Switch
+    rot1 = alice.post("/api/mcp/token/rotate")
+    assert rot1.status_code == 200
+    alice_key_1 = rot1.json()["token"]
+    assert alice_key_1.startswith("hgmcp_")
+    alice.post("/api/policy", json={"master_kill_switch": True})
+
+    # Invalid key MUST return 401
+    bad_mcp = external_agent.post(
+        "/mcp",
+        headers={"X-HumanGate-Key": "hgmcp_totally_fake_key", "X-Agent-Name": "RogueBot"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "humangate_request_spend", "arguments": {"description": "Test", "amount": 2.0}},
+        },
+    )
+    assert bad_mcp.status_code == 401
+
+    # Valid Alice key routes strictly into Alice's vault (hits Alice's Kill Switch, zero leak into Bob)
+    ok_mcp = external_agent.post(
+        "/mcp",
+        headers={"X-HumanGate-Key": alice_key_1, "X-Agent-Name": "OpenClaw"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "humangate_request_spend", "arguments": {"description": "Cloud GPU", "amount": 3.0}},
+        },
+    )
+    assert ok_mcp.status_code == 200
+    assert ok_mcp.json()["result"]["data"]["status"] == "BLOCKED_KILL_SWITCH"
+    assert len(alice.get("/api/actions").json()["actions"]) == 1
+    assert len(bob.get("/api/actions").json()["actions"]) == 0
+
+    # Rotating Alice's key immediately revokes alice_key_1
+    rot2 = alice.post("/api/mcp/token/rotate")
+    assert rot2.status_code == 200
+    assert rot2.json()["token"] != alice_key_1
+    revoked = external_agent.post(
+        "/mcp",
+        headers={"X-HumanGate-Key": alice_key_1},
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert revoked.status_code == 401
+

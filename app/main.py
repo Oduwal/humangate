@@ -110,6 +110,10 @@ class VerifyTextRequest(BaseModel):
     seal: dict[str, Any]
 
 
+class PublicVerifyTextRequest(BaseModel):
+    content: str
+
+
 class CallCodeVerifyRequest(BaseModel):
     code: str
 
@@ -450,6 +454,10 @@ def create_app(
     @app.get("/privacy", response_class=HTMLResponse)
     async def serve_privacy():
         return FileResponse(STATIC_DIR / "privacy.html")
+
+    @app.get("/verify/{public_id}", response_class=HTMLResponse)
+    async def serve_public_verify(public_id: str):
+        return FileResponse(STATIC_DIR / "verify.html")
 
     @app.get("/validation-key.txt", response_class=PlainTextResponse)
     async def serve_validation_key():
@@ -1144,6 +1152,106 @@ def create_app(
         )
         return {"verdict": verdict, "stats": db.dashboard_stats(owner.owner_id)}
 
+    @app.post("/api/seals/verify-file")
+    async def verify_file(
+        file: UploadFile = File(...),
+        seal_json: str = Form(...),
+        owner: OwnerContext = Depends(resolve_owner),
+        _: None = Depends(require_unlocked),
+    ):
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 15 MB limit.")
+        try:
+            seal = json.loads(seal_json)
+            if not isinstance(seal, dict):
+                raise ValueError("Seal must be a JSON object")
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid Seal JSON.")
+        verdict = crypto.verify_content(raw, seal)
+        fname = file.filename or "file.bin"
+        db.log_audit(
+            owner_id=owner.owner_id,
+            actor="user:verifier",
+            action="verify_human_seal_file",
+            decision="VERIFIED" if verdict["verified"] else "TAMPER_ALERT",
+            detail=f"File '{fname}' ({len(raw)} B): {verdict['headline']}",
+        )
+        return {"verdict": verdict, "filename": fname, "bytes": len(raw), "stats": db.dashboard_stats(owner.owner_id)}
+
+    @app.get("/api/public/seals/{public_id}")
+    async def get_public_seal(public_id: str):
+        rec = db.get_seal_by_public_id(public_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="HumanGate certificate not found.")
+        seal = rec["seal"]
+        meta = seal.get("metadata") or {}
+        txid = str(meta.get("pi_txid") or "").strip()
+        net = "testnet" if settings.pi_sandbox else "mainnet"
+        explorer_url = f"https://blockexplorer.minepi.com/{net}/transactions/{txid}" if txid else ""
+        return {
+            "public_id": rec["public_id"],
+            "title": rec["title"],
+            "kind": rec["kind"],
+            "created_at": rec["created_at"],
+            "content_sha256": rec["content_sha256"],
+            "signature_valid": crypto.verify_seal_signature_only(seal),
+            "pi_txid": txid,
+            "pi_explorer_url": explorer_url,
+            "seal": seal,
+        }
+
+    @app.post("/api/public/seals/{public_id}/verify-text")
+    async def public_verify_seal_text(public_id: str, body: PublicVerifyTextRequest):
+        rec = db.get_seal_by_public_id(public_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="HumanGate certificate not found.")
+        verdict = crypto.verify_content(body.content.encode("utf-8"), rec["seal"])
+        return {"verdict": verdict, "public_id": public_id}
+
+    @app.post("/api/public/seals/{public_id}/verify-file")
+    async def public_verify_seal_file(public_id: str, file: UploadFile = File(...)):
+        rec = db.get_seal_by_public_id(public_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="HumanGate certificate not found.")
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 15 MB limit.")
+        verdict = crypto.verify_content(raw, rec["seal"])
+        return {"verdict": verdict, "public_id": public_id, "filename": file.filename or "file.bin", "bytes": len(raw)}
+
+    @app.get("/api/mcp/token")
+    async def get_mcp_token_status(
+        owner: OwnerContext = Depends(resolve_owner),
+        _: None = Depends(require_unlocked),
+    ):
+        meta = db.get_mcp_token_meta(owner.owner_id)
+        return {"configured": bool(meta), **(meta or {"token_prefix": "", "created_at": "", "last_used_at": ""})}
+
+    @app.post("/api/mcp/token/rotate")
+    async def rotate_mcp_token(
+        owner: OwnerContext = Depends(resolve_owner),
+        _: None = Depends(require_unlocked),
+    ):
+        issued = db.rotate_mcp_token(owner.owner_id)
+        db.log_audit(
+            owner_id=owner.owner_id,
+            actor="user:human",
+            action="mcp_token_rotated",
+            decision="ISSUED",
+            detail=f"Issued new private AI Agent MCP key ({issued['token_prefix']})",
+        )
+        return {
+            "token": issued["token"],
+            "token_prefix": issued["token_prefix"],
+            "created_at": issued["created_at"],
+            "header_name": "X-HumanGate-Key",
+        }
+
     @app.get("/api/call-code")
     async def get_call_code(
         owner: OwnerContext = Depends(resolve_owner),
@@ -1196,8 +1304,25 @@ def create_app(
         request: Request,
         response: Response,
         x_agent_name: str | None = Header(default="solohost-agent"),
+        x_humangate_key: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
         owner: OwnerContext = Depends(resolve_owner),
     ):
+        # Support per-user private Agent Key (X-HumanGate-Key or Bearer hgmcp_...)
+        raw_mcp_key = (x_humangate_key or "").strip()
+        if not raw_mcp_key and authorization and authorization.lower().startswith("bearer hgmcp_"):
+            raw_mcp_key = authorization[7:].strip()
+
+        target_owner_id = owner.owner_id
+        if raw_mcp_key:
+            resolved_oid = db.resolve_mcp_token(raw_mcp_key)
+            if not resolved_oid:
+                return JSONResponse(
+                    status_code=401,
+                    content={"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Invalid HumanGate Agent Key."}},
+                )
+            target_owner_id = resolved_oid
+
         try:
             payload = await request.json()
         except Exception:
@@ -1208,9 +1333,9 @@ def create_app(
         return handle_mcp_rpc(
             payload,
             agent_name=x_agent_name or "solohost-agent",
-            evaluate_action=lambda **kw: evaluate_agent_action(owner_id=owner.owner_id, **kw),
-            scrub_fn=lambda t: scrub_secrets(t, enabled=get_live_policy(owner.owner_id)["auto_scrub_secrets"]),
-            verify_call_fn=lambda code: crypto.verify_call_code(code, owner_id=owner.owner_id),
+            evaluate_action=lambda **kw: evaluate_agent_action(owner_id=target_owner_id, **kw),
+            scrub_fn=lambda t: scrub_secrets(t, enabled=get_live_policy(target_owner_id)["auto_scrub_secrets"]),
+            verify_call_fn=lambda code: crypto.verify_call_code(code, owner_id=target_owner_id),
         )
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -159,6 +159,30 @@
             </div>
             <div id="scrub-findings" class="findings-row"></div>
           </div>
+
+          <!-- Interactive Custom Prompt & Payload Firewall Tester -->
+          <details class="custom-tester">
+            <summary><strong>Test Your Own Prompt or Payload Live</strong> <span class="muted">— paste any text, key, seed phrase, or spend amount</span></summary>
+            <form id="custom-fw-form" class="form-stack" style="margin-top:12px;">
+              <div class="inline-two">
+                <label>
+                  <span>Agent Name</span>
+                  <input id="custom-agent" type="text" value="OpenClaw" required />
+                </label>
+                <label>
+                  <span>Spend Amount (π) — set 0 for text-only scrub</span>
+                  <input id="custom-amount" type="number" step="0.5" min="0" value="0" required />
+                </label>
+              </div>
+              <label>
+                <span>Outbound Prompt / Payload to Inspect</span>
+                <textarea id="custom-payload" rows="3" placeholder="Paste any prompt, Pi secret seed (S...), 12-word phrase, API key, email, or 16-digit order ID to test live scrubbing..." required></textarea>
+              </label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary btn-sm">Run Through Firewall</button>
+              </div>
+            </form>
+          </details>
         </section>
 
         <!-- Pending Approvals & Activity -->
@@ -225,8 +249,20 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
                 <textarea id="verify-seal-json" rows="4" class="mono-input" placeholder="Seal JSON appears here automatically when you stamp a document..."></textarea>
               </label>
               <div class="btn-row">
-                <button id="verify-now-btn" class="btn btn-primary" type="button">Verify Seal Now</button>
+                <button id="verify-now-btn" class="btn btn-primary" type="button">Verify Text Seal</button>
+                <label class="btn btn-secondary btn-sm file-btn">
+                  Verify Uploaded File (PDF/Image/Audio)
+                  <input id="verify-file-input" type="file" hidden />
+                </label>
                 <button id="tamper-test-btn" class="btn btn-danger btn-sm" type="button">Test Forgery (Change 150 PI -> 1,500 PI)</button>
+                <button id="download-seal-btn" class="btn btn-ghost btn-sm" type="button">Download Seal (.json)</button>
+              </div>
+              <div id="seal-share-bar" class="share-bar hidden">
+                <div class="muted">Public Verification Link: <code id="seal-share-url"></code></div>
+                <div class="btn-row">
+                  <button id="copy-share-btn" class="btn btn-secondary btn-sm" type="button">Copy Link</button>
+                  <a id="open-share-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-approve btn-sm">Open Public Page</a>
+                </div>
               </div>
               <div id="verify-verdict" class="verdict-box hidden"></div>
             </div>
@@ -317,8 +353,26 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
             </form>
 
             <div class="mcp-note">
-              <strong>Connect OpenClaw / Hermes Locally</strong>
-              <p class="muted">Point your SoloHost agent to <code>POST /mcp</code> to route spend requests, secret scrubbing, and anti-deepfake call checks through HumanGate.</p>
+              <div class="panel-head" style="margin-bottom:8px;">
+                <div>
+                  <strong>Private AI Agent Connect Key (MCP)</strong>
+                  <p class="muted" style="margin:2px 0 0;">Connect OpenClaw, Hermes, or any MCP agent strictly to <em>your</em> HumanGate vault.</p>
+                </div>
+              </div>
+              <div id="mcp-key-status" class="muted" style="margin-bottom:10px;">No private agent key generated yet.</div>
+              <div class="btn-row">
+                <button id="rotate-mcp-btn" class="btn btn-secondary btn-sm" type="button">Generate / Rotate Agent Key</button>
+              </div>
+              <div id="mcp-key-reveal" class="scrub-box hidden" style="margin-top:12px;">
+                <div class="scrub-head">
+                  <strong>Save This Key Now (Shown Once)</strong>
+                  <div class="btn-row">
+                    <button id="copy-mcp-key-btn" class="btn btn-secondary btn-sm" type="button">Copy Key</button>
+                    <button id="copy-mcp-cfg-btn" class="btn btn-primary btn-sm" type="button">Copy MCP Config</button>
+                  </div>
+                </div>
+                <pre id="mcp-config-snippet" class="code-box code-safe"></pre>
+              </div>
             </div>
           </section>
 

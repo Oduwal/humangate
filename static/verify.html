@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verify Proof-of-Human Certificate — HumanGate</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="privacy-page">
+  <main class="privacy-card">
+    <div class="privacy-head">
+      <a href="/" class="brand-inline">
+        <img src="/static/logo.svg" alt="HumanGate" width="30" height="30" />
+        <strong>HumanGate Certificate Verifier</strong>
+      </a>
+      <a href="/" class="btn btn-secondary btn-sm">Open HumanGate</a>
+    </div>
+
+    <div id="cert-loading" class="muted">Loading cryptographic certificate...</div>
+    <div id="cert-error" class="verdict-box fail hidden">
+      <div class="verdict-title">Certificate Not Found</div>
+      <div class="verdict-detail">This HumanGate verification link does not match any issued seal on this server.</div>
+    </div>
+
+    <div id="cert-body" class="hidden">
+      <div id="cert-banner" class="verdict-box ok" style="margin-bottom: 16px;">
+        <div id="cert-banner-title" class="verdict-title">Ed25519 Cryptographic Seal Valid</div>
+        <div id="cert-banner-detail" class="verdict-detail"></div>
+      </div>
+
+      <div class="cert-meta-grid">
+        <div class="cert-meta-item">
+          <span class="muted">Document / Seal Title</span>
+          <strong id="cert-title">—</strong>
+        </div>
+        <div class="cert-meta-item">
+          <span class="muted">Signed By</span>
+          <strong id="cert-signer">—</strong>
+        </div>
+        <div class="cert-meta-item">
+          <span class="muted">Key Fingerprint</span>
+          <code id="cert-fp">—</code>
+        </div>
+        <div class="cert-meta-item">
+          <span class="muted">Issued At (UTC)</span>
+          <strong id="cert-issued">—</strong>
+        </div>
+        <div class="cert-meta-item cert-meta-full">
+          <span class="muted">Sealed Content SHA-256 Hash</span>
+          <code id="cert-sha" style="word-break:break-all;">—</code>
+        </div>
+      </div>
+
+      <div id="cert-pi-box" class="pi-tx-banner hidden">
+        <div>
+          <span class="badge badge-green">On-Chain Pi Payment Verified</span>
+          <div class="muted" style="margin-top:4px;">Pi TxID: <code id="cert-txid" style="word-break:break-all;"></code></div>
+        </div>
+        <a id="cert-explorer-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-approve btn-sm">View on Pi Blockexplorer</a>
+      </div>
+
+      <hr style="border:0;border-top:1px solid var(--border);margin:20px 0;" />
+
+      <h2 style="margin:0 0 6px;">Verify Your Copy (Zero-Trust Check)</h2>
+      <p class="muted" style="margin-top:0;">For privacy, HumanGate does not publish the private document body here. Paste the exact text you received — or upload the file (PDF, image, audio) — to mathematically verify zero bytes were altered.</p>
+
+      <div class="form-stack">
+        <label>
+          <span>Paste Text Copy to Verify</span>
+          <textarea id="pub-text" rows="5" placeholder="Paste the exact invoice, message, or contract you received..."></textarea>
+        </label>
+        <div class="btn-row">
+          <button id="pub-verify-text-btn" type="button" class="btn btn-primary">Verify Pasted Text</button>
+          <label class="btn btn-secondary btn-sm file-btn">
+            Or Upload File to Verify (PDF / Image / Audio)
+            <input id="pub-file-input" type="file" hidden />
+          </label>
+          <button id="pub-download-seal-btn" type="button" class="btn btn-ghost btn-sm">Download Seal (.json)</button>
+        </div>
+        <div id="pub-verdict" class="verdict-box hidden"></div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const parts = window.location.pathname.split("/").filter(Boolean);
+    const publicId = parts[parts.length - 1] || "";
+    let loadedCert = null;
+
+    function showVerdict(verdict) {
+      const el = $("pub-verdict");
+      el.classList.remove("hidden", "ok", "fail");
+      el.classList.add(verdict.verified ? "ok" : "fail");
+      el.innerHTML = `<div class="verdict-title"></div><div class="verdict-detail"></div>`;
+      el.querySelector(".verdict-title").textContent = verdict.headline;
+      el.querySelector(".verdict-detail").textContent = verdict.detail;
+    }
+
+    async function loadCert() {
+      try {
+        const res = await fetch(`/api/public/seals/${encodeURIComponent(publicId)}`);
+        if (!res.ok) throw new Error("Not found");
+        const cert = await res.json();
+        loadedCert = cert;
+        $("cert-loading").classList.add("hidden");
+        $("cert-body").classList.remove("hidden");
+
+        $("cert-title").textContent = cert.title;
+        $("cert-signer").textContent = cert.seal.signer_label;
+        $("cert-fp").textContent = cert.seal.key_fingerprint;
+        $("cert-issued").textContent = cert.seal.issued_at;
+        $("cert-sha").textContent = cert.content_sha256;
+
+        if (cert.signature_valid) {
+          $("cert-banner").className = "verdict-box ok";
+          $("cert-banner-title").textContent = "VERIFIED ED25519 HUMAN CERTIFICATE";
+          $("cert-banner-detail").textContent = `This seal's Ed25519 signature is cryptographically valid and matches key ${cert.seal.key_fingerprint}.`;
+        } else {
+          $("cert-banner").className = "verdict-box fail";
+          $("cert-banner-title").textContent = "INVALID CERTIFICATE SIGNATURE";
+          $("cert-banner-detail").textContent = "Warning: The cryptographic signature on this record failed verification.";
+        }
+
+        if (cert.pi_txid && cert.pi_explorer_url) {
+          $("cert-pi-box").classList.remove("hidden");
+          $("cert-txid").textContent = cert.pi_txid;
+          $("cert-explorer-link").href = cert.pi_explorer_url;
+        }
+      } catch {
+        $("cert-loading").classList.add("hidden");
+        $("cert-error").classList.remove("hidden");
+      }
+    }
+
+    $("pub-verify-text-btn").addEventListener("click", async () => {
+      const content = $("pub-text").value;
+      if (!content.trim()) return;
+      const res = await fetch(`/api/public/seals/${encodeURIComponent(publicId)}/verify-text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      });
+      const data = await res.json();
+      if (data.verdict) showVerdict(data.verdict);
+    });
+
+    $("pub-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`/api/public/seals/${encodeURIComponent(publicId)}/verify-file`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (data.verdict) showVerdict(data.verdict);
+      e.target.value = "";
+    });
+
+    $("pub-download-seal-btn").addEventListener("click", () => {
+      if (!loadedCert) return;
+      const blob = new Blob([JSON.stringify(loadedCert.seal, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${loadedCert.public_id}.hgseal.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    loadCert();
+  </script>
+</body>
+</html>

@@ -4,6 +4,8 @@ const state = {
   stats: null,
   callCode: null,
   seals: [],
+  loadedSealRecord: null,
+  latestMcpToken: "",
   piSandbox: true,
   piUsername: "",
   sessionToken: "",
@@ -168,17 +170,35 @@ function renderSeals(seals) {
     return;
   }
   el.innerHTML = seals
-    .map(
-      (s) => `
+    .map((s) => {
+      const pubUrl = s.public_id ? `/verify/${encodeURIComponent(s.public_id)}` : "";
+      return `
       <div class="seal-row" data-seal-id="${s.id}">
         <div>
           <strong>#${s.id} · ${escapeHtml(s.title)}</strong>
           <div class="muted">${escapeHtml(s.kind)} · SHA-256: <code>${escapeHtml(s.content_sha256.slice(0, 16))}...</code> · ${escapeHtml(s.created_at)}</div>
         </div>
-        <span class="badge badge-green">Load in Verifier</span>
-      </div>`
-    )
+        <div class="seal-row-actions">
+          ${pubUrl ? `<a class="btn btn-secondary btn-sm seal-pub-link" href="${pubUrl}" target="_blank" rel="noopener noreferrer">Verify Page</a>` : ""}
+          ${pubUrl ? `<button class="btn btn-ghost btn-sm seal-copy-link" data-url="${pubUrl}" type="button">Copy Link</button>` : ""}
+          <span class="badge badge-green">Load in Verifier</span>
+        </div>
+      </div>`;
+    })
     .join("");
+
+  el.querySelectorAll(".seal-pub-link").forEach((a) => {
+    a.addEventListener("click", (e) => e.stopPropagation());
+  });
+
+  el.querySelectorAll(".seal-copy-link").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const fullUrl = `${window.location.origin}${btn.dataset.url}`;
+      await navigator.clipboard.writeText(fullUrl).catch(() => {});
+      showToast("Copied public verification link!");
+    });
+  });
 
   el.querySelectorAll(".seal-row").forEach((row) => {
     row.addEventListener("click", () => {
@@ -191,9 +211,19 @@ function renderSeals(seals) {
 }
 
 function loadIntoVerifier(record) {
+  state.loadedSealRecord = record;
   $("verify-content").value = record.content_text;
   $("verify-seal-json").value = JSON.stringify(record.seal, null, 2);
   $("verify-verdict").classList.add("hidden");
+  if (record.public_id) {
+    const rel = `/verify/${encodeURIComponent(record.public_id)}`;
+    const full = `${window.location.origin}${rel}`;
+    $("seal-share-url").textContent = full;
+    $("open-share-link").href = rel;
+    $("seal-share-bar").classList.remove("hidden");
+  } else {
+    $("seal-share-bar").classList.add("hidden");
+  }
 }
 
 function showVerdict(elId, verdict) {
@@ -246,17 +276,30 @@ async function refreshCallCode() {
   }
 }
 
+function renderMcpStatus(meta) {
+  const el = $("mcp-key-status");
+  if (!el) return;
+  if (meta && meta.configured) {
+    const used = meta.last_used_at ? ` · Last used: ${meta.last_used_at}` : " · Not used yet";
+    el.innerHTML = `Active Agent Key: <code>${escapeHtml(meta.token_prefix)}</code> (Created ${escapeHtml(meta.created_at)}${escapeHtml(used)})`;
+  } else {
+    el.textContent = "No private agent key generated yet. Click below to connect OpenClaw or Hermes safely.";
+  }
+}
+
 async function refreshAll() {
-  const [st, acts, seals, aud] = await Promise.all([
+  const [st, acts, seals, aud, mcpMeta] = await Promise.all([
     api("/api/state"),
     api("/api/actions"),
     api("/api/seals"),
     api("/api/audit?limit=40"),
+    api("/api/mcp/token").catch(() => null),
   ]);
   renderTopAndStats(st.stats, st.policy);
   renderActions(acts.actions);
   renderSeals(seals.seals);
   renderAudit(aud.events);
+  renderMcpStatus(mcpMeta);
   if (st.call_code) renderCallCode(st.call_code);
 }
 
@@ -445,6 +488,59 @@ async function init() {
   $("refresh-actions-btn").addEventListener("click", () => refreshAll());
   $("refresh-audit-btn").addEventListener("click", () => refreshAll());
 
+  // Interactive Custom Prompt & Payload Firewall Tester
+  $("custom-fw-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const agent = $("custom-agent").value.trim() || "CustomAgent";
+      const amount = Number($("custom-amount").value || 0);
+      const rawText = $("custom-payload").value;
+      if (amount > 0) {
+        const res = await api("/api/firewall/evaluate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            agent_name: agent,
+            action_type: "custom_test",
+            description: `Custom firewall test (${amount} π)`,
+            target: "outbound-endpoint",
+            amount,
+            payload: rawText,
+          }),
+        });
+        const act = res.action;
+        $("scrub-result").classList.remove("hidden");
+        $("scrub-before").textContent = rawText;
+        $("scrub-after").textContent = act.clean_payload || rawText;
+        $("scrub-count-badge").textContent = `${act.status.replaceAll("_", " ")} · ${act.secrets_scrubbed} secret(s)`;
+        $("scrub-findings").innerHTML = (act.scrub_findings || [])
+          .map((f) => `<span class="badge badge-red">${escapeHtml(f.severity)}: ${escapeHtml(f.type)} (${escapeHtml(f.masked_sample)})</span>`)
+          .join("") || `<span class="badge badge-green">No leaked secrets detected</span>`;
+        showToast(`${agent} verdict: ${act.status.replaceAll("_", " ")}`);
+        await refreshAll();
+      } else {
+        const res = await api("/api/firewall/scrub", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_name: agent, text: rawText }),
+        });
+        const r = res.result;
+        $("scrub-result").classList.remove("hidden");
+        $("scrub-before").textContent = rawText;
+        $("scrub-after").textContent = r.clean_text;
+        $("scrub-count-badge").textContent = `${r.secrets_scrubbed} secret(s) scrubbed`;
+        $("scrub-findings").innerHTML = (r.findings || [])
+          .map((f) => `<span class="badge badge-red">${escapeHtml(f.severity)}: ${escapeHtml(f.type)} (${escapeHtml(f.masked_sample)})</span>`)
+          .join("") || `<span class="badge badge-green">Clean — 0 secrets detected</span>`;
+        renderTopAndStats(res.stats, null);
+        renderAudit(res.audit);
+        showToast(r.secrets_scrubbed > 0 ? `Scrubbed ${r.secrets_scrubbed} secret(s)!` : "Prompt passed secret check cleanly!");
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
   // Seal & Verify
   $("seal-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -485,6 +581,92 @@ async function init() {
     } catch {
       showToast("Stamp a document first or paste valid Seal JSON.");
     }
+  });
+
+  $("verify-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const sealJson = $("verify-seal-json").value.trim();
+    if (!sealJson) {
+      showToast("Load or paste the Seal JSON first before uploading a file to verify.");
+      e.target.value = "";
+      return;
+    }
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("seal_json", sealJson);
+      const res = await api("/api/seals/verify-file", { method: "POST", body: fd });
+      showVerdict("verify-verdict", res.verdict);
+      showToast(`Verified "${file.name}" (${res.bytes} bytes)`);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  $("download-seal-btn").addEventListener("click", () => {
+    const raw = $("verify-seal-json").value.trim();
+    if (!raw) {
+      showToast("Stamp or load a seal first to download.");
+      return;
+    }
+    const name = state.loadedSealRecord?.public_id || "humangate-seal";
+    const blob = new Blob([raw], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${name}.hgseal.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded ${name}.hgseal.json`);
+  });
+
+  $("copy-share-btn").addEventListener("click", async () => {
+    const url = $("seal-share-url").textContent.trim();
+    if (!url) return;
+    await navigator.clipboard.writeText(url).catch(() => {});
+    showToast("Copied public verification link!");
+  });
+
+  // Private AI Agent MCP Key
+  $("rotate-mcp-btn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/mcp/token/rotate", { method: "POST" });
+      state.latestMcpToken = res.token;
+      const cfg = {
+        mcpServers: {
+          humangate: {
+            url: `${window.location.origin}/mcp`,
+            headers: {
+              "X-HumanGate-Key": res.token,
+              "X-Agent-Name": "OpenClaw",
+            },
+          },
+        },
+      };
+      $("mcp-config-snippet").textContent = JSON.stringify(cfg, null, 2);
+      $("mcp-key-reveal").classList.remove("hidden");
+      showToast("Generated new private AI Agent Key!");
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  $("copy-mcp-key-btn").addEventListener("click", async () => {
+    if (!state.latestMcpToken) return;
+    await navigator.clipboard.writeText(state.latestMcpToken).catch(() => {});
+    showToast("Copied private Agent Key!");
+  });
+
+  $("copy-mcp-cfg-btn").addEventListener("click", async () => {
+    const txt = $("mcp-config-snippet").textContent;
+    if (!txt) return;
+    await navigator.clipboard.writeText(txt).catch(() => {});
+    showToast("Copied MCP JSON config!");
   });
 
   $("tamper-test-btn").addEventListener("click", async () => {

@@ -126,6 +126,28 @@ class CryptoEngine:
             "signature_b64": base64.b64encode(sig).decode("ascii"),
         }
 
+    def verify_seal_signature_only(self, seal: dict[str, Any]) -> bool:
+        """Verify that a seal's Ed25519 signature matches its embedded public key and metadata."""
+        pub_b64 = str(seal.get("public_key_b64") or "")
+        sig_b64 = str(seal.get("signature_b64") or "")
+        seal_core = {
+            "version": seal.get("version"),
+            "kind": seal.get("kind"),
+            "title": seal.get("title"),
+            "content_sha256": str(seal.get("content_sha256") or ""),
+            "byte_length": seal.get("byte_length"),
+            "signer_label": seal.get("signer_label"),
+            "key_fingerprint": seal.get("key_fingerprint"),
+            "issued_at": seal.get("issued_at"),
+            "metadata": seal.get("metadata") or {},
+        }
+        try:
+            pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64))
+            pub.verify(base64.b64decode(sig_b64), self._canonical_message(seal_core))
+            return True
+        except Exception:
+            return False
+
     def verify_content(self, content_bytes: bytes, seal: dict[str, Any]) -> dict[str, Any]:
         actual_sha = hashlib.sha256(content_bytes).hexdigest()
         expected_sha = str(seal.get("content_sha256") or "")
