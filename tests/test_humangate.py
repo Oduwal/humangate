@@ -82,6 +82,10 @@ def test_health_privacy_and_zero_cdn(tmp_path: Path):
     assert p.status_code == 200
     assert "Ed25519" in p.text
 
+    t = client.get("/terms")
+    assert t.status_code == 200
+    assert "Terms of Service" in t.text
+
     idx = client.get("/")
     assert idx.status_code == 200
     assert "sdk.minepi.com/pi-sdk.js" in idx.text

@@ -455,6 +455,10 @@ def create_app(
     async def serve_privacy():
         return FileResponse(STATIC_DIR / "privacy.html")
 
+    @app.get("/terms", response_class=HTMLResponse)
+    async def serve_terms():
+        return FileResponse(STATIC_DIR / "terms.html")
+
     @app.get("/verify/{public_id}", response_class=HTMLResponse)
     async def serve_public_verify(public_id: str):
         return FileResponse(STATIC_DIR / "verify.html")
