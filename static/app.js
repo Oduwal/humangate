@@ -8,6 +8,8 @@ const state = {
   latestMcpToken: "",
   piSandbox: true,
   piUsername: "",
+  piSdkInitialized: false,
+  piSdkAuthenticated: false,
   sessionToken: "",
   guestToken: "",
 };
@@ -327,13 +329,17 @@ async function ensurePiAuthenticated() {
   if (typeof window.Pi === "undefined") {
     throw new Error("Open HumanGate inside Pi Sandbox or Pi Browser to use Pi Payments.");
   }
-  window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
-  if (state.piUsername && (state.sessionToken || sessionStorage.getItem("humangate_pi_token"))) {
+  if (!state.piSdkInitialized) {
+    window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
+    state.piSdkInitialized = true;
+  }
+  if (state.piSdkAuthenticated && state.piUsername && (state.sessionToken || sessionStorage.getItem("humangate_pi_token"))) {
     return state.piUsername;
   }
   const auth = await window.Pi.authenticate(["username", "payments"], handleIncompletePiPayment);
   const accessToken = auth?.accessToken || "";
   if (!accessToken) throw new Error("Pi Sign-In did not return an access token.");
+  state.piSdkAuthenticated = true;
   const saved = await api("/api/pi/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
