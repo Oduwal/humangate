@@ -1,4 +1,4 @@
-"""Server-side Pi Platform API v2 client and validation for User-to-App (U2A) Pi Payments."""
+"""Server-side Pi Platform API v2 client for Pi Identity (/v2/me) and U2A Pi Payments (/v2/payments/*)."""
 from __future__ import annotations
 
 from typing import Any
@@ -17,7 +17,7 @@ class PiPaymentError(Exception):
 
 
 class PiPlatformClient:
-    """Thin client for https://api.minepi.com/v2/payments/* using server-only PI_NETWORK_API_KEY."""
+    """Thin client for https://api.minepi.com/v2/* using server-only PI_NETWORK_API_KEY and user access tokens."""
 
     def __init__(self, api_key: str, base_url: str = PI_PLATFORM_API_BASE, transport: httpx.BaseTransport | None = None):
         self._api_key = api_key.strip()
@@ -38,6 +38,28 @@ class PiPlatformClient:
             "Authorization": f"Key {self._api_key}",
             "Content-Type": "application/json",
         }
+
+    def verify_access_token(self, access_token: str) -> dict[str, Any]:
+        """Verify a Pi user accessToken directly against GET https://api.minepi.com/v2/me."""
+        tok = access_token.strip()
+        if not tok:
+            raise PiPaymentError("Missing Pi access_token.", status_code=401)
+        try:
+            with httpx.Client(base_url=self.base_url, timeout=12.0, transport=self._transport) as client:
+                resp = client.get(
+                    "/v2/me",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+        except Exception:
+            raise PiPaymentError("Could not reach Pi Platform API to verify Pi identity.", status_code=502)
+        if resp.status_code != 200:
+            raise PiPaymentError("Invalid or expired Pi access token.", status_code=401)
+        data = resp.json()
+        uid = str(data.get("uid") or "").strip()
+        username = str(data.get("username") or "").strip().lstrip("@")
+        if not uid or not username:
+            raise PiPaymentError("Pi /v2/me response missing uid or username.", status_code=401)
+        return {"uid": uid, "username": username}
 
     def get_payment(self, payment_id: str) -> dict[str, Any]:
         with httpx.Client(base_url=self.base_url, timeout=15.0, transport=self._transport) as client:
@@ -86,6 +108,11 @@ def validate_u2a_payment_against_order(
             f"Amount mismatch: expected {expected_amount} PI, Pi Platform reported {paid_amount} PI.",
             status_code=400,
         )
+
+    expected_uid = str(order.get("pi_uid") or "").strip()
+    reported_uid = str(pi_payment.get("user_uid") or "").strip()
+    if expected_uid and reported_uid and reported_uid != expected_uid:
+        raise PiPaymentError("Payment user_uid does not match the Pioneer who created this order.", status_code=403)
 
     meta = pi_payment.get("metadata") or {}
     if str(meta.get("order_id") or "") != str(order["order_id"]):

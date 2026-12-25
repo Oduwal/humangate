@@ -1,8 +1,14 @@
 {
   "app_id": "6b2d62f09f90d52cb7774e6f",
+  "mainnet_app_id": "6b2d74a6a3d1db7bcdf324cf",
   "slug": "humangate-rpzf",
+  "mainnet_slug": "humangate-jyr3",
   "host_network": "testnet",
   "development_url": "http://localhost:18430",
+  "mainnet_frontend_url": "https://humangate.onrender.com",
+  "mainnet_pi_url": "https://humangate1548.pinet.com",
   "developers_url": "https://developers.minepi.com/devconsole/my-apps/6b2d62f09f90d52cb7774e6f",
+  "mainnet_developers_url": "https://developers.minepi.com/devconsole/my-apps/6b2d74a6a3d1db7bcdf324cf",
+  "mainnet_listing_url": "https://developers.minepi.com/devconsole/my-apps/6b2d74a6a3d1db7bcdf324cf/listing",
   "sandbox_url": "https://sandbox.minepi.com/mobile-app-ui/app/humangate-rpzf"
 }

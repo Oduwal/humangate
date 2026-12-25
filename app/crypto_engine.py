@@ -1,4 +1,4 @@
-"""Real local Ed25519 Proof-of-Human signing, tamper detection & 60s Anti-Deepfake Call Code."""
+"""Real local Ed25519 Proof-of-Human signing, tamper detection & per-owner 60s Anti-Deepfake Call Code."""
 from __future__ import annotations
 
 import base64
@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-# Clear, easy-to-speak phonetic words for voice-call anti-deepfake verification
 CALL_WORDS = [
     "AMBER", "ANCHOR", "ATLAS", "BEACON", "BIRCH", "CANYON", "CEDAR", "COBALT",
     "COMET", "CORAL", "CREST", "DELTA", "EMBER", "FALCON", "FJORD", "FLINT",
@@ -32,15 +32,29 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _hkdf_derive(master_seed: str, info: bytes, length: int = 32) -> bytes:
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=length,
+        salt=b"humangate-v1-salt",
+        info=info,
+    )
+    return hkdf.derive(master_seed.encode("utf-8"))
+
+
 class CryptoEngine:
-    def __init__(self, key_path: Path, call_secret_path: Path):
+    def __init__(self, key_path: Path, call_secret_path: Path, master_seed: str = ""):
         self.key_path = key_path
         self.call_secret_path = call_secret_path
+        self.master_seed = master_seed.strip()
         self.private_key = self._load_or_create_key()
         self.public_key = self.private_key.public_key()
         self.call_secret = self._load_or_create_call_secret()
 
     def _load_or_create_key(self) -> Ed25519PrivateKey:
+        if self.master_seed:
+            seed_bytes = _hkdf_derive(self.master_seed, b"humangate-ed25519-root", 32)
+            return Ed25519PrivateKey.from_private_bytes(seed_bytes)
         if self.key_path.exists():
             raw = self.key_path.read_bytes()
             key = serialization.load_pem_private_key(raw, password=None)
@@ -56,6 +70,8 @@ class CryptoEngine:
         return key
 
     def _load_or_create_call_secret(self) -> bytes:
+        if self.master_seed:
+            return _hkdf_derive(self.master_seed, b"humangate-call-handshake", 32)
         if self.call_secret_path.exists():
             return bytes.fromhex(self.call_secret_path.read_text(encoding="utf-8").strip())
         secret = secrets.token_bytes(32)
@@ -128,7 +144,6 @@ class CryptoEngine:
             "metadata": seal.get("metadata") or {},
         }
 
-        # 1. Verify Ed25519 cryptographic signature on seal metadata
         sig_valid = False
         try:
             pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64))
@@ -147,7 +162,6 @@ class CryptoEngine:
                 "actual_sha256": actual_sha,
             }
 
-        # 2. Verify content matches the exact bytes that the human signed
         if not hmac.compare_digest(actual_sha, expected_sha):
             return {
                 "verified": False,
@@ -169,7 +183,7 @@ class CryptoEngine:
             "status": "VERIFIED_HUMAN",
             "headline": "VERIFIED REAL HUMAN — Untampered Cryptographic Seal",
             "detail": (
-                f"Signed locally by {seal.get('signer_label')} ({seal.get('key_fingerprint')}) "
+                f"Signed by {seal.get('signer_label')} ({seal.get('key_fingerprint')}) "
                 f"at {seal.get('issued_at')}. Zero bytes modified since signing."
             ),
             "matches_this_device": matches_local_owner,
@@ -180,34 +194,36 @@ class CryptoEngine:
             "issued_at": seal.get("issued_at"),
         }
 
-    def _code_for_window(self, window: int) -> str:
-        msg = f"humangate-call:{self.key_fingerprint()}:{window}".encode("utf-8")
+    def _code_for_window(self, owner_id: str, window: int) -> str:
+        msg = f"humangate-call:{owner_id}:{self.key_fingerprint()}:{window}".encode("utf-8")
         digest = hmac.new(self.call_secret, msg, hashlib.sha256).digest()
         w1 = CALL_WORDS[digest[0] % len(CALL_WORDS)]
         w2 = CALL_WORDS[digest[1] % len(CALL_WORDS)]
         num = ((digest[2] << 16) | (digest[3] << 8) | digest[4]) % 1_000_000
         return f"{w1}-{num // 1000:03d}-{num % 1000:03d}-{w2}"
 
-    def get_live_call_code(self, now_ts: float | None = None) -> dict[str, Any]:
+    def get_live_call_code(self, owner_id: str = "local_owner", now_ts: float | None = None) -> dict[str, Any]:
         now = time.time() if now_ts is None else now_ts
         step = 60
         window = int(now // step)
         seconds_left = step - int(now % step)
         return {
-            "code": self._code_for_window(window),
+            "code": self._code_for_window(owner_id, window),
             "seconds_remaining": seconds_left,
             "window_seconds": step,
             "key_fingerprint": self.key_fingerprint(),
             "generated_at": utc_now(),
         }
 
-    def verify_call_code(self, candidate: str, now_ts: float | None = None) -> dict[str, Any]:
+    def verify_call_code(
+        self, candidate: str, owner_id: str = "local_owner", now_ts: float | None = None
+    ) -> dict[str, Any]:
         normalized = candidate.strip().upper().replace(" ", "-").replace("·", "-")
         normalized = "-".join(part for part in normalized.split("-") if part)
         now = time.time() if now_ts is None else now_ts
         current_window = int(now // 60)
         for offset, label in ((0, "current 60s window"), (-1, "previous 60s window (clock grace)"), (1, "next 60s window")):
-            expected = self._code_for_window(current_window + offset)
+            expected = self._code_for_window(owner_id, current_window + offset)
             if hmac.compare_digest(normalized, expected):
                 return {
                     "verified": True,

@@ -1,4 +1,4 @@
-"""Runtime configuration loaded from SoloHost environment variables."""
+"""Runtime configuration loaded from SoloHost or cloud environment variables."""
 from __future__ import annotations
 
 import os
@@ -32,6 +32,7 @@ class Settings:
     pi_sandbox: bool
     pi_validation_key: str
     pi_network_api_key: str
+    master_seed: str
     data_dir: Path
     session_secret: str
 
@@ -56,8 +57,13 @@ def load_settings() -> Settings:
     data_dir = Path(os.getenv("DATA_DIR", "./data")).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
 
+    master_seed = (os.getenv("HUMANGATE_MASTER_SEED") or "").strip()
+
     secret_file = data_dir / ".session_secret"
-    if secret_file.exists():
+    if master_seed:
+        import hashlib
+        session_secret = hashlib.sha256(f"humangate-session:{master_seed}".encode("utf-8")).hexdigest()
+    elif secret_file.exists():
         session_secret = secret_file.read_text(encoding="utf-8").strip()
     else:
         session_secret = secrets.token_hex(32)
@@ -73,6 +79,7 @@ def load_settings() -> Settings:
         pi_sandbox=_parse_bool(os.getenv("PI_SANDBOX"), True),
         pi_validation_key=(os.getenv("PI_VALIDATION_KEY") or "").strip(),
         pi_network_api_key=(os.getenv("PI_NETWORK_API_KEY") or "").strip(),
+        master_seed=master_seed,
         data_dir=data_dir,
         session_secret=session_secret,
     )

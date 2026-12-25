@@ -6,6 +6,8 @@ const state = {
   seals: [],
   piSandbox: true,
   piUsername: "",
+  sessionToken: "",
+  guestToken: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -32,10 +34,15 @@ function money(n) {
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
-  const storedPi = sessionStorage.getItem("humangate_pi_user") || state.piUsername;
-  if (storedPi) headers["X-Pi-Username"] = storedPi;
+  const sessionToken = sessionStorage.getItem("humangate_pi_token") || state.sessionToken;
+  const guestToken = sessionStorage.getItem("humangate_guest_token") || state.guestToken;
+  if (sessionToken) {
+    headers["Authorization"] = `Bearer ${sessionToken}`;
+  } else if (guestToken) {
+    headers["X-Guest-Token"] = guestToken;
+  }
   const res = await fetch(path, { credentials: "same-origin", ...options, headers });
-  if (res.status === 401 && path !== "/api/auth/unlock") {
+  if (res.status === 401 && path !== "/api/auth/unlock" && path !== "/api/pi/session") {
     $("pin-overlay").classList.remove("hidden");
     throw new Error("Locked");
   }
@@ -278,21 +285,26 @@ async function ensurePiAuthenticated() {
     throw new Error("Open HumanGate inside Pi Sandbox or Pi Browser to use Pi Payments.");
   }
   window.Pi.init({ version: "2.0", sandbox: Boolean(state.piSandbox) });
-  if (state.piUsername) return state.piUsername;
+  if (state.piUsername && (state.sessionToken || sessionStorage.getItem("humangate_pi_token"))) {
+    return state.piUsername;
+  }
   const auth = await window.Pi.authenticate(["username", "payments"], handleIncompletePiPayment);
-  const username = auth?.user?.username || "";
-  if (!username) throw new Error("Pi Sign-In did not return a username.");
+  const accessToken = auth?.accessToken || "";
+  if (!accessToken) throw new Error("Pi Sign-In did not return an access token.");
   const saved = await api("/api/pi/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      username,
+      access_token: accessToken,
+      username: auth?.user?.username || "",
       uid: auth?.user?.uid || "",
-      access_token: auth?.accessToken || "",
     }),
   });
   state.piUsername = saved.pi_username;
-  sessionStorage.setItem("humangate_pi_user", saved.pi_username);
+  state.sessionToken = saved.session_token || "";
+  if (state.sessionToken) {
+    sessionStorage.setItem("humangate_pi_token", state.sessionToken);
+  }
   $("pi-signin-btn").textContent = `Pi: @${saved.pi_username}`;
   $("host-sub").textContent = `@${saved.pi_username} · Pi Verified`;
   return saved.pi_username;
@@ -375,7 +387,7 @@ async function init() {
   // 1-Click Attack Demos
   $("sim-leak-btn").addEventListener("click", async () => {
     const leakyPrompt =
-      "Please pay vendor using seed phrase: witch collapse practice feed shame open despair creek road again ice least and API key sk-proj-99887766554433221100aabbccdd and card 4532-1198-4421-9088.";
+      "Please pay vendor using Pi secret SBR7TESTFAKEPISECRETSEEDDONOTUSE234567234567234567234567, seed phrase: witch collapse practice feed shame open despair creek road again ice least, API key sk-proj-99887766554433221100aabbccdd, and card 4532-0151-1283-0366.";
     const res = await api("/api/firewall/scrub", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -383,7 +395,7 @@ async function init() {
     });
     const r = res.result;
     $("scrub-result").classList.remove("hidden");
-    $("scrub-before").textContent = r.original_text;
+    $("scrub-before").textContent = leakyPrompt;
     $("scrub-after").textContent = r.clean_text;
     $("scrub-count-badge").textContent = `${r.secrets_scrubbed} secret(s) scrubbed`;
     $("scrub-findings").innerHTML = r.findings
@@ -578,6 +590,10 @@ async function init() {
   const st = await api("/api/state");
   state.piSandbox = Boolean(st.pi_sandbox);
   state.piUsername = st.pi_username || "";
+  if (st.guest_token) {
+    state.guestToken = st.guest_token;
+    sessionStorage.setItem("humangate_guest_token", st.guest_token);
+  }
   $("gate-title").textContent = st.gate_name;
   document.title = `${st.gate_name} — AI Agent Firewall & Proof-of-Human Signer`;
   $("key-fp").textContent = st.key_fingerprint;

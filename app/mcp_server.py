@@ -1,6 +1,7 @@
 """Real JSON-RPC 2.0 MCP Server (/mcp) so OpenClaw & Hermes run through HumanGate's firewall."""
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 MCP_TOOLS = [
@@ -76,12 +77,22 @@ def handle_mcp_rpc(
     args = params.get("arguments") or {}
 
     if tool == "humangate_request_spend":
+        try:
+            amt = float(args.get("amount") or 0.0)
+            if not math.isfinite(amt) or amt < 0 or amt > 1_000_000.0:
+                raise ValueError("Amount out of bounds")
+        except (TypeError, ValueError):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid amount: must be a finite number >= 0."},
+            }
         res = evaluate_action(
             agent_name=agent_name,
             action_type="spend_request",
             description=str(args.get("description") or "Agent spend request"),
             target=str(args.get("target") or "external"),
-            amount=float(args.get("amount") or 0.0),
+            amount=amt,
             raw_payload=str(args.get("payload") or ""),
         )
         return {
