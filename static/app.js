@@ -83,7 +83,7 @@ function renderTopAndStats(stats, policy) {
       ksBtn.classList.remove("armed");
       statusPill.classList.remove("killed");
       statusDot.className = "dot-green";
-      statusText.textContent = "Firewall Active · 0 B Cloud";
+      statusText.textContent = "Firewall Active · Private Vault";
     }
     $("pol-daily-cap").value = policy.daily_spend_cap;
     $("pol-threshold").value = policy.approval_threshold;
@@ -463,7 +463,7 @@ async function init() {
     });
     showToast(
       res.action.status === "PENDING_HUMAN_APPROVAL"
-        ? "Hermes FROZEN (25 π > limit) — tap Approve or Block below!"
+        ? "AI Agent FROZEN (25 π > 5 π limit) — tap Approve or Block below!"
         : `Result: ${res.action.status}`
     );
     await refreshAll();
@@ -481,7 +481,7 @@ async function init() {
         amount: 2.0,
       }),
     });
-    showToast(`OpenClaw 2 π action: ${res.action.status.replaceAll("_", " ")}`);
+    showToast(`AI Agent 2 π task: ${res.action.status.replaceAll("_", " ")}`);
     await refreshAll();
   });
 

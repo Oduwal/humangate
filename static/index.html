@@ -30,7 +30,7 @@
         <img src="/static/logo.svg" alt="HumanGate logo" width="34" height="34" />
         <div>
           <div id="gate-title" class="brand-name">HumanGate</div>
-          <div id="host-sub" class="brand-sub">Pi Desktop · SoloHost</div>
+          <div id="host-sub" class="brand-sub">Pi Ecosystem · Privacy-First</div>
         </div>
       </div>
 
@@ -57,10 +57,10 @@
       <div class="key-card">
         <div class="key-head">
           <span class="dot-green"></span>
-          <strong>Local Human Key</strong>
+          <strong>Your Human Signing Key</strong>
         </div>
         <code id="key-fp" class="key-fp">HG-....</code>
-        <div class="muted">Ed25519 private key stays 100% on your Pi Desktop · 0 B sent to cloud</div>
+        <div class="muted">Cryptographic Ed25519 key protects your seals and approvals — never shared externally.</div>
       </div>
 
       <footer class="sidebar-footer">
@@ -76,7 +76,7 @@
         <div class="topbar-left">
           <span class="status-pill" id="live-status-pill">
             <span class="dot-green" id="live-status-dot"></span>
-            <span id="live-status-text">Firewall Active · 0 B Cloud</span>
+            <span id="live-status-text">Firewall Active · Private Vault</span>
           </span>
           <span class="cap-pill" id="cap-pill">Spend Today: 0.00 π / 25.00 π</span>
         </div>
@@ -126,17 +126,17 @@
           <div class="demo-grid">
             <button id="sim-leak-btn" class="demo-btn" type="button">
               <span class="badge badge-red">1 · Secret Leak Attack</span>
-              <strong>Agent leaks seed phrase &amp; API key</strong>
-              <span class="muted">Watch HumanGate scrub secrets before they leave your computer.</span>
+              <strong>Agent leaks Pi secret key &amp; wallet phrase</strong>
+              <span class="muted">Watch HumanGate scrub your Pi secret seed &amp; recovery phrase automatically.</span>
             </button>
             <button id="sim-spend-btn" class="demo-btn" type="button">
               <span class="badge badge-amber">2 · Runaway Spend (25 π)</span>
-              <strong>Hermes tries to spend 25 π (Limit: 5 π)</strong>
+              <strong>AI Agent tries to spend 25 π (Limit: 5 π)</strong>
               <span class="muted">Freezes mid-action until you tap Approve &amp; Seal or Block below.</span>
             </button>
             <button id="sim-safe-btn" class="demo-btn" type="button">
               <span class="badge badge-green">3 · Safe Micro-Task (2 π)</span>
-              <strong>OpenClaw runs a 2 π task</strong>
+              <strong>AI Agent runs a 2 π micro-task</strong>
               <span class="muted">Under your 5 π rule — auto-approved &amp; counted in your daily cap.</span>
             </button>
           </div>
@@ -205,7 +205,7 @@
             <div class="panel-head">
               <div>
                 <h1>1. Stamp with Proof-of-Human Seal</h1>
-                <p class="muted">Sign any invoice, contract, or message with your local Ed25519 key. Zero data leaves your Pi Desktop.</p>
+                <p class="muted">Sign any invoice, contract, or file with tamper-proof math — even a 1-digit edit breaks the seal.</p>
               </div>
             </div>
             <form id="seal-form" class="form-stack">
@@ -245,8 +245,8 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
                 <textarea id="verify-content" rows="5" placeholder="Stamp a document on the left first, or paste signed text here..."></textarea>
               </label>
               <label>
-                <span>Cryptographic Seal (Ed25519 JSON)</span>
-                <textarea id="verify-seal-json" rows="4" class="mono-input" placeholder="Seal JSON appears here automatically when you stamp a document..."></textarea>
+                <span>Digital Proof Seal (JSON)</span>
+                <textarea id="verify-seal-json" rows="4" class="mono-input" placeholder="Your cryptographic seal appears here automatically when you stamp a document..."></textarea>
               </label>
               <div class="btn-row">
                 <button id="verify-now-btn" class="btn btn-primary" type="button">Verify Text Seal</button>
@@ -254,7 +254,7 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
                   Verify Uploaded File (PDF/Image/Audio)
                   <input id="verify-file-input" type="file" hidden />
                 </label>
-                <button id="tamper-test-btn" class="btn btn-danger btn-sm" type="button">Test Forgery (Change 150 PI -> 1,500 PI)</button>
+                <button id="tamper-test-btn" class="btn btn-danger btn-sm" type="button">Simulate 1-Digit Forgery (150 π -&gt; 1,500 π)</button>
                 <button id="download-seal-btn" class="btn btn-ghost btn-sm" type="button">Download Seal (.json)</button>
               </div>
               <div id="seal-share-bar" class="share-bar hidden">
@@ -286,7 +286,7 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
           <section class="panel call-hero">
             <span class="badge badge-green">Anti-Deepfake Voice &amp; Video Protection</span>
             <h1>Your Live 60-Second Human Code</h1>
-            <p class="muted">On a phone or video call and want to prove you're really you (not an AI voice clone)? Read this rotating code aloud—it changes every 60 seconds and is generated solely on your Pi Desktop.</p>
+            <p class="muted">On a phone or video call and want to prove you're really you (not an AI voice clone)? Read this rotating code aloud — it changes every 60 seconds and is generated privately for your account so scammers cannot guess it.</p>
             <div id="call-code-display" class="call-code-box">LOADING...</div>
             <div class="countdown-wrap">
               <div class="countdown-meta">
@@ -330,7 +330,7 @@ Payment Wallet: pi-wallet-kora-verified</textarea>
             <div class="panel-head">
               <div>
                 <h1>Your Safety Rules</h1>
-                <p class="muted">Changes apply immediately to all agents (and `/mcp` calls from OpenClaw &amp; Hermes).</p>
+                <p class="muted">Changes apply immediately to every AI agent connected to your HumanGate firewall.</p>
               </div>
             </div>
             <form id="policy-form" class="form-stack">
